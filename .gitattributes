@@ -1,0 +1,13 @@
+# 行尾统一 LF：clone 与 CI 都不再取决于各机器的 core.autocrlf 设置。
+# 批处理保持 CRLF：cmd.exe 对 LF 结尾的 .bat 有已知问题。
+* text=auto eol=lf
+gradlew text eol=lf
+*.sh text eol=lf
+*.bat text eol=crlf
+
+# 二进制：不要做行尾转换
+*.jar binary
+*.jks binary
+*.keystore binary
+*.apk binary
+*.dex binary
