@@ -36,6 +36,12 @@ TopAppBar 64dp
 │   （通道 / 下次补开 mm:ss）           │ │                                    │
 │   Button 开启/关闭/恢复（贴底，40dp） │ │                                    │
 │                                      │ │                                    │
+│ Card「低电量不补开」                 │ │                                    │
+│   titleMedium + Switch（trailing）    │ │                                    │
+│   状态行 bodyMedium（拦截时 error 色） │ │                                    │
+│   Slider 15–50（离散 8 档）           │ │                                    │
+│   说明 bodyMedium                    │ │                                    │
+│                                      │ │                                    │
 │ Card「使用说明」（吃满左列剩余高度）   │ │                                    │
 │   titleMedium + 5 条 bodyMedium       │ │                                    │
 │   （primary 圆点）                    │ │                                    │
@@ -48,6 +54,7 @@ TopAppBar 64dp
 |---|---|
 | 车机 · 哨兵模式 | `primaryContainer`（已开启）／`errorContainer`（已关闭）／`surfaceContainerHighest`（未知） |
 | 本机 · 自动补开 | `surfaceContainerHigh`（已开启）／`surfaceContainerHighest`（已停止） |
+| 低电量不补开 | `surfaceContainerHigh`（与补开卡同色，属本机设置） |
 | 使用说明 | `surfaceContainerHighest` |
 | 最近事件 | `surfaceContainerHighest`，内嵌 `surfaceContainerLowest` 日志面 |
 
@@ -66,6 +73,25 @@ TopAppBar 64dp
 副文本变「补开连续无效 / 过于频繁 · 点「恢复」再试」，按钮变「恢复」（filled + Refresh 图标）；
 本次运行内**只能手动恢复**；暂停状态**不跨进程持久化**——下次启动按下面的服务开关记忆决定（记忆为「开启」则自动恢复补开）。
 
+### 低电量闸门（第二维，与上面的哨兵/补开状态正交）
+
+| 闸门 | 电量 | 闸门卡：状态行 | 哨兵卡「手动开启一次」 | 补开卡副文本 |
+|---|---|---|---|---|
+| 开 | ≥ 阈值 | `电量 62% · 高于阈值，正常补开` | 不变（仍看哨兵状态） | 不变 |
+| 开 | < 阈值 | `已拦截：电量 18% < 20%`（`error` 色） | **禁用** | `通道已接入 · 低电量已拦截` |
+| 开 | 读不到 | `电量不可用 · 照常补开` | 不变 | 不变（fail-open：照常补开） |
+| 关 | 任意 | `电量 62% · 闸门已关，照常补开` | 不变 | 不变；滑杆置灰 |
+
+拦截只决定「发不发」，**不进「已暂停」**：不累计补开失败、不需要手动恢复；电量回升到阈值 + 3 个点自动放行。
+
+### 低电量不补开（闸门卡）
+
+- 标题 `titleMedium` + 右侧 `Switch`（M3 52×32，trailing 位）；关闭时滑杆置灰不可拖。
+- 状态行 `bodyMedium` **紧跟标题、排在滑杆之前**：矮窗口左列折叠时先看到「已拦截」，再看得到控件。
+- `Slider`：`valueRange 15–50`，离散 8 档（15/20/…/50），默认 20；滑杆旁不放数字标签，阈值只出现在状态行与说明里。
+- 说明行 `bodyMedium`：`电量低于 20% 时不补开（自动与手动都不发）`，阈值随滑杆变。
+- 拦截时**只有状态行**用 `error` 色；其余文字一律 `onSurfaceVariant`，不配图标、不改卡片容器色——避免整屏都红。
+
 ### 使用说明（文案）
 
 左列最下面的「使用说明」卡：titleMedium 标题 + 5 条 bodyMedium（primary 圆点）。
@@ -75,13 +101,13 @@ TopAppBar 64dp
 2. 自动补开按 15s / 40s / 80s / 150s / 5min 退避重试，观测到「已开启」即停。
 3. 只申请开启、不主动关闭：停用 App 只停自动补开，不会把哨兵关掉。
 4. 连续补开无效会自动暂停；服务重启或下次开机按开关记忆自动恢复。
-5. 尾门开着时补开会被整车拒绝；车辆电量低时同样会被拒绝。
+5. 尾门开着时补开会被整车拒绝；电量很低时补开也可能一直不成功。
 
 组件：`Scaffold`、`TopAppBar`、`SingleChoiceSegmentedButtonRow`、`Card`、`Button`、
-`OutlinedButton`、`TextButton`、`AlertDialog`、`Icon`、`LazyColumn`、`Surface`、`HorizontalDivider`。
+`OutlinedButton`、`TextButton`、`Switch`、`Slider`、`AlertDialog`、`Icon`、`LazyColumn`、`Surface`、`HorizontalDivider`。
 
-预览：`preview/index.html` 顶部「场景」下拉（8 个状态 + 关于弹窗）+ 明暗切换 + 「窗口」尺寸下拉（1706×880 / 1280×720 / 1024×600）；应用内控件静态展示，布局始终两列。
-`?clean=1` 隐藏控制条，`?scene=` / `?theme=` / `?w=&h=` 直达。
+预览：`preview/index.html` 顶部「场景」下拉（11 个状态 + 关于弹窗）+ 明暗切换 + 「窗口」尺寸下拉（1706×880 / 1280×720 / 1024×600）；布局始终两列。应用内控件只做静态展示，例外是闸门卡的 `Switch` 与 `Slider`——它们可交互，用于评审「拦截 / 放行」两种状态。
+`?clean=1` 隐藏控制条，`?scene=` / `?theme=` / `?w=&h=` 直达；闸门相关场景：`gated`（拦截）、`gate-disabled`（闸门关）、`soc-missing`（电量读不到）。
 
 ## 补开服务开关（记忆）
 
@@ -95,5 +121,5 @@ TopAppBar 64dp
 
 ## 与其它文档
 
-- 使用边界（无钥匙只开后备箱、车辆电量低）→ [`../README.md`](../README.md)「使用注意」，**不进界面**。
+- 使用边界（无钥匙只开后备箱）→ [`../README.md`](../README.md)「使用注意」，**不进界面**；电量的阈值与拦截状态**在**界面里（「低电量不补开」卡）。
 - 补开时序与通道 → [`../docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md)。

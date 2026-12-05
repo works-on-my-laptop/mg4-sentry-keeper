@@ -10,7 +10,8 @@
   约定
     · 顶部：场景下拉 + 明暗切换 + 窗口尺寸；覆盖状态组合与不同尺寸车机屏
     · 布局始终两列（低配车机屏小也不改单列），窗口变化只改列宽
-    · 应用内控件（主题三段控件、按钮、关于）只做静态展示，不绑定点击
+    · 应用内控件（主题三段控件、按钮、关于）只做静态展示，不绑定点击；
+      例外是闸门卡的 Switch 与 Slider——可交互，用于评审「拦截 / 放行」
     · ?clean=1 隐藏控件条；?scene=<场景>；?theme=light|dark；?w=<宽>&h=<高>
     · 视觉值一律 M3 baseline：组件用默认尺寸，不放大（按钮 40dp 视觉高、页边距 16dp、卡内 16dp）
     · 颜色只取 M3 color role，不写自定义色；文字层级靠字阶/字重，不靠透明度
@@ -21,6 +22,7 @@
     .card.panel          ← Card（filled；状态卡容器色见 design/LAYOUT.md）
     .btn.filled/outlined ← Button / OutlinedButton（40dp 视觉高 + 48dp 触摸由 M3 提供）
     .card.log-card       ← Card（filled）+ 内嵌 surfaceContainerLowest 日志面
+    .card.gate-card      ← Card（filled）+ Switch + Slider（低电量闸门）
     .dialog-layer/.dialog ← AlertDialog（关于）
 
   画布默认 1706×880 dp（基准车机窗口；DockBar 在窗口外），「窗口」下拉可切低配小屏尺寸，布局始终两列
@@ -145,6 +147,34 @@
   .panel.tone-off .btn.outlined { color:var(--on-error-container); }
   .btn:disabled { background:transparent; color:var(--disabled-label); border-color:var(--disabled-border); }
 
+  /* ---------- 低电量闸门：Switch + Slider（M3） ---------- */
+  .gate-card { display:flex; flex-direction:column; flex:0 0 auto; padding:16px;
+    background:var(--sc-high); color:var(--on-surface); }
+  .gate-head { display:flex; align-items:center; gap:12px; }
+  .gate-head .card-title { flex:1 1 auto; }
+  .switch { position:relative; flex:none; width:52px; height:32px; }
+  .switch input { position:absolute; inset:0; width:100%; height:100%; margin:0; opacity:0; cursor:pointer; }
+  .switch .track { position:absolute; inset:0; border-radius:999px; border:2px solid var(--outline);
+    background:var(--sc-highest); pointer-events:none; }
+  .switch .thumb { position:absolute; top:50%; left:7px; width:16px; height:16px; border-radius:50%;
+    background:var(--outline); transform:translateY(-50%); pointer-events:none; }
+  .switch input:checked ~ .track { background:var(--primary); border-color:var(--primary); }
+  .switch input:checked ~ .thumb { left:21px; width:24px; height:24px; background:var(--on-primary); }
+  .switch input:disabled ~ .track { border-color:var(--disabled-border); background:var(--sc); }
+  .switch input:disabled ~ .thumb { background:var(--disabled-label); }
+
+  .gate-support { margin:6px 0 0; font-size:14px; line-height:20px; letter-spacing:.25px;
+    color:var(--on-surface-variant); }
+  .range { appearance:none; -webkit-appearance:none; width:100%; height:20px; margin:8px 0 0;
+    background:transparent; cursor:pointer; }
+  .range::-webkit-slider-runnable-track { height:4px; border-radius:2px; background:var(--outline-variant); }
+  .range::-webkit-slider-thumb { -webkit-appearance:none; width:20px; height:20px; margin-top:-8px;
+    border-radius:50%; background:var(--primary); border:0; }
+  .range:disabled { cursor:default; opacity:.38; }
+  .gate-status { margin:8px 0 0; font-size:14px; line-height:20px; letter-spacing:.25px;
+    color:var(--on-surface-variant); }
+  .gate-status.blocked { color:var(--error); }
+
   /* ---------- 使用说明卡 ---------- */
   .card-title { font-size:16px; line-height:24px; font-weight:500; letter-spacing:.15px; }
   .hint-card { display:flex; flex-direction:column; flex:1 1 auto; min-height:0; overflow-y:auto;
@@ -216,6 +246,9 @@
       <option value="unknown-stopped">未知 · 补开已停止</option>
       <option value="on-run-empty">已开启 · 补开运行中（空日志）</option>
       <option value="paused">已关闭 · 补开已暂停</option>
+      <option value="gated">已关闭 · 低电量拦截</option>
+      <option value="gate-disabled">已关闭 · 闸门关闭（电量低也补开）</option>
+      <option value="soc-missing">已关闭 · 电量读不到</option>
       <option value="about">关于弹窗</option>
     </select>
   </label>
@@ -269,6 +302,21 @@
             </div>
           </section>
 
+          <section class="card gate-card" id="gateCard" aria-label="低电量不补开">
+            <div class="gate-head">
+              <span class="card-title">低电量不补开</span>
+              <label class="switch">
+                <input type="checkbox" id="gateSwitch" checked>
+                <span class="track"></span>
+                <span class="thumb"></span>
+              </label>
+            </div>
+            <p class="gate-status" id="gateStatus">电量 62% · 高于阈值，正常补开</p>
+            <input class="range" id="gateRange" type="range" min="15" max="50" step="5" value="20"
+                   aria-label="低电量阈值">
+            <p class="gate-support" id="gateSupport">电量低于 20% 时不补开（自动与手动都不发）</p>
+          </section>
+
           <section class="card hint-card" aria-label="使用说明">
             <div class="card-title">使用说明</div>
             <ul class="help-list">
@@ -276,7 +324,7 @@
               <li>自动补开按 15s / 40s / 80s / 150s / 5min 退避重试，观测到「已开启」即停。</li>
               <li>只申请开启、不主动关闭：停用 App 只停自动补开，不会把哨兵关掉。</li>
               <li>连续补开无效会自动暂停；服务重启或下次开机按开关记忆自动恢复。</li>
-              <li>尾门开着时补开会被整车拒绝；车辆电量低时同样会被拒绝。</li>
+              <li>尾门开着时补开会被整车拒绝；电量很低时补开也可能一直不成功。</li>
             </ul>
           </section>
         </div>
@@ -310,16 +358,20 @@
 (function () {
   "use strict";
 
+  // soc：当前电量百分比，null = 读不到；gate：低电量闸门开关；threshold：阈值（默认 20）
   var SCENES = {
-    "on-run":          { sentry: "on",      keeper: "on",  link: "on",  log: "full" },
-    "off-run":         { sentry: "off",     keeper: "on",  link: "on",  log: "full" },
-    "off-connecting":  { sentry: "off",     keeper: "on",  link: "off", log: "full" },
-    "unknown-run":     { sentry: "unknown", keeper: "on",  link: "on",  log: "full" },
-    "on-stopped":      { sentry: "on",      keeper: "off", link: "off", log: "full" },
-    "unknown-stopped": { sentry: "unknown", keeper: "off", link: "off", log: "full" },
-    "on-run-empty":    { sentry: "on",      keeper: "on",  link: "on",  log: "empty" },
-    "paused":          { sentry: "off",     keeper: "on",  link: "on",  log: "full", paused: true },
-    "about":           { sentry: "on",      keeper: "on",  link: "on",  log: "full", about: true }
+    "on-run":          { sentry: "on",      keeper: "on",  link: "on",  log: "full", gate: "on", soc: 62 },
+    "off-run":         { sentry: "off",     keeper: "on",  link: "on",  log: "full", gate: "on", soc: 62 },
+    "off-connecting":  { sentry: "off",     keeper: "on",  link: "off", log: "full", gate: "on", soc: 62 },
+    "unknown-run":     { sentry: "unknown", keeper: "on",  link: "on",  log: "full", gate: "on", soc: 62 },
+    "on-stopped":      { sentry: "on",      keeper: "off", link: "off", log: "full", gate: "on", soc: 62 },
+    "unknown-stopped": { sentry: "unknown", keeper: "off", link: "off", log: "full", gate: "on", soc: 62 },
+    "on-run-empty":    { sentry: "on",      keeper: "on",  link: "on",  log: "empty", gate: "on", soc: 62 },
+    "paused":          { sentry: "off",     keeper: "on",  link: "on",  log: "full", gate: "on", soc: 62, paused: true },
+    "gated":           { sentry: "off",     keeper: "on",  link: "on",  log: "gated", gate: "on", soc: 18 },
+    "gate-disabled":   { sentry: "off",     keeper: "on",  link: "on",  log: "full", gate: "off", soc: 18 },
+    "soc-missing":     { sentry: "off",     keeper: "on",  link: "on",  log: "nous", gate: "on", soc: null },
+    "about":           { sentry: "on",      keeper: "on",  link: "on",  log: "full", gate: "on", soc: 62, about: true }
   };
 
   var LOG_LINES = [
@@ -333,6 +385,22 @@
     ["15:14:57", "attempt_skip", "idx=4, reason=轮次已更换"],
     ["15:17:27", "attempt_skip", "idx=5, reason=轮次已更换"],
     ["15:29:00", "session_start", "sid=212539"]
+  ];
+
+  // 低电量拦截：整车这次关掉哨兵后，App 读电量、发现低于阈值，本轮不下发
+  var GATE_LINES = [
+    ["15:12:27", "sts", "to=关(2), src=callback"],
+    ["15:12:27", "gate_skip", "soc=18.0, threshold=20, reason=低电量"],
+    ["15:12:27", "episode_end", "why=低电量闸门"]
+  ];
+
+  // 电量读不到：闸门放行，照常补开（fail-open）
+  var NO_SOC_LINES = [
+    ["15:12:27", "sts", "to=关(2), src=callback"],
+    ["15:12:27", "soc_unavailable", "err=SecurityException: DEVICE_GET not granted"],
+    ["15:12:42", "attempt_send", "idx=1, reason=补开第 1 次（callback）"],
+    ["15:12:42", "sts", "to=开(1), src=callback"],
+    ["15:12:45", "attempt_verify", "idx=1, sts=开(1), ok=true"]
   ];
 
   var el = function (id) { return document.getElementById(id); };
@@ -369,9 +437,15 @@
       body.innerHTML = '<div class="log-empty"><svg class="icon" aria-hidden="true"><use href="#i-inbox"/></svg><p>暂无事件，等待车机回调</p></div>';
       return;
     }
-    body.innerHTML = LOG_LINES.map(function (l) {
+    body.innerHTML = linesFor(s).map(function (l) {
       return '<div class="log-line"><span class="t">' + l[0] + '</span>  <span class="ev">' + l[1] + '</span>  ' + l[2] + "</div>";
     }).join("");
+  }
+
+  function linesFor(s) {
+    if (s.log === "gated") return GATE_LINES;
+    if (s.log === "nous") return NO_SOC_LINES;
+    return LOG_LINES;
   }
 
   function render() {
@@ -386,15 +460,41 @@
       b.setAttribute("aria-pressed", String((THEME === "light" && i === 1) || (THEME === "dark" && i === 2)));
     });
 
+    // 低电量闸门：开关状态以控件为准（预览里可手动切换），阈值取滑杆
+    var gateOn = el("gateSwitch").checked;
+    var threshold = Number(el("gateRange").value);
+    var soc = (s.soc === undefined) ? null : s.soc;
+    var blocked = gateOn && soc !== null && soc < threshold;
+
+    el("gateSwitch").disabled = false;
+    el("gateRange").disabled = !gateOn;
+    el("gateSupport").textContent = gateOn
+      ? "电量低于 " + threshold + "% 时不补开（自动与手动都不发）"
+      : "闸门已关闭，电量不再影响补开";
+
+    var status = el("gateStatus");
+    var warn = false;
+    if (soc === null) {
+      status.textContent = "电量不可用 · 照常补开";
+    } else if (!gateOn) {
+      status.textContent = "电量 " + soc + "% · 闸门已关，照常补开";
+    } else if (blocked) {
+      status.textContent = "已拦截：电量 " + soc + "% < " + threshold + "%";
+      warn = true;
+    } else {
+      status.textContent = "电量 " + soc + "% · 高于阈值，正常补开";
+    }
+    status.className = "gate-status" + (warn ? " blocked" : "");
+
     var sentryCard = el("sentryCard");
     sentryCard.className = "card panel " + (sentry === "on" ? "tone-on" : (sentry === "off" ? "tone-off" : "tone-idle"));
     el("sentryValue").textContent = sentry === "on" ? "已开启" : (sentry === "off" ? "已关闭" : "未知");
-    el("openOnce").disabled = sentry === "on";
+    el("openOnce").disabled = sentry === "on" || blocked;
 
     var keeperCard = el("keeperCard");
     keeperCard.className = "card panel " + (running && !paused ? "tone-run" : "tone-idle");
     el("keeperValue").textContent = paused ? "已暂停" : (running ? "已开启" : "已停止");
-    el("keeperMeta").textContent = metaText(s);
+    el("keeperMeta").textContent = blocked ? "通道已接入 · 低电量已拦截" : metaText(s);
     var toggle = el("keeperToggle");
     toggle.className = "btn " + (running && !paused ? "outlined" : "filled");
     el("keeperText").textContent = paused ? "恢复" : (running ? "关闭" : "开启");
@@ -404,6 +504,14 @@
     el("aboutLayer").className = "dialog-layer" + (s.about ? " show" : "");
   }
 
+  // 切场景时把闸门控件重置成该场景的预设，再渲染
+  function applyScene(key) {
+    var s = SCENES[key] || SCENES["on-run"];
+    el("gateSwitch").checked = s.gate !== "off";
+    el("gateRange").value = String(s.threshold || 20);
+    render();
+  }
+
   function setTheme(theme) {
     THEME = theme;
     el("themeLight").setAttribute("aria-pressed", String(theme === "light"));
@@ -411,7 +519,9 @@
     render();
   }
 
-  el("scene").addEventListener("change", render);
+  el("scene").addEventListener("change", function () { applyScene(el("scene").value); });
+  el("gateRange").addEventListener("input", render);
+  el("gateSwitch").addEventListener("change", render);
   el("themeLight").addEventListener("click", function () { setTheme("light"); });
   el("themeDark").addEventListener("click", function () { setTheme("dark"); });
   el("size").addEventListener("change", function () {
@@ -432,6 +542,7 @@
     setSize(1706, 880);
   }
   setTheme(params.get("theme") === "dark" ? "dark" : "light");
+  applyScene(el("scene").value);
   requestAnimationFrame(fit);
 })();
 </script>
