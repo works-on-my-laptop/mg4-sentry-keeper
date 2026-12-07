@@ -1,0 +1,3 @@
+#!/bin/sh
+# 提交前只跑毫秒级的泄漏自查；单测 + lint 在 pre-push 与 CI 里跑。
+exec bash scripts/self-check.sh

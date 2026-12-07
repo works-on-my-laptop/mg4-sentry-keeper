@@ -28,3 +28,6 @@ design/screenshots/
 # 本地日志（现场 adb pull 的落点）
 *.log
 field-logs/
+
+# 本机私有值（自查脚本的补充正则；只在本机，不进公开仓）
+scripts/leak-patterns.local

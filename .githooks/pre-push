@@ -1,0 +1,5 @@
+#!/bin/sh
+# 推送前跑全量：泄漏自查 + 单测 + lint（等价于 ci.yml）。
+set -e
+bash scripts/self-check.sh
+./gradlew :app:testDebugUnitTest :app:lintRelease
