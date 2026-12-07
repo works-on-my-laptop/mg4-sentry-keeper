@@ -55,8 +55,10 @@ class KeeperService : LifecycleService() {
             SharingStarted.Eagerly,
             KeeperSettings(),
         )
+        val channel = DvrSentryChannel(this, container.logger)
         controller = KeeperController(
-            channel = DvrSentryChannel(this, container.logger),
+            channel = channel,
+            socSource = channel,
             settings = settings,
             runtime = container.runtime,
             logger = container.logger,

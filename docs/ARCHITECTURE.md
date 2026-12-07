@@ -33,6 +33,19 @@
 
 拿到 `ISentryModeManager` 后只有四个调用：`setSwitch` / `getSwitch` / `registerStatusListener` / `unregister`。链路上任何一步失败（绑定被拒 -1、换 Binder 失败、子服务不存在）都表示**通道就绪**尚未达成，按重试表重来，不降级成猜状态；最后一行是兜底，录像服务自己会去 setSwitch 主开关，不需要我们先拿到子服务。
 
+电量（SOC）走**同一条核心服务管道**，只是换到整车服务：
+
+```
+我们的进程 ──同一条核心服务会话──▶ getServiceBinder(句柄, "VehicleServerService") -> 整车服务
+    ├ queryBinder(10) ──▶ 整车 Binder 池里的 BMS 子服务（描述符 com.zone.api.vehicle.function.bms.IBmsService）
+    └ read("BMS_SOC_PERCENT") ──▶ Float，0–100 的百分数本身
+```
+
+- 池索引 10 固定是 BMS；`read` 一次只读一个 key，只有成功码 2000 且回包里 `has` 非 0 才算有效读数，其余（未实现 / 无权限 / 键不存在）一律当读不到。
+- 读 key 需要 `zone.permission.vehicle.DEVICE_GET`（protectionLevel=normal，声明即授予）：缺它不是返回空值，而是直接抛 `SecurityException`。
+- `BMS_SOC_PERCENT` 是百分数原值（实测 27.9），不要再除 10 / 100；同类的 `BAT_SOC_PERCENT` 在本固件无效（返回 3000005），别用。
+- 这条通道**只读**：不订阅推送、不写任何值；它随时可能随 OTA 失效，所以读不到一律按「不可用」处理（闸门 fail-open，见 §8.3 与 §17 第 9 条）。
+
 ## 4 协议常量
 
 | 常量 | 值 | 含义 |
@@ -42,10 +55,14 @@
 | `CLIENT_AUTO` | 10000 | clientId，车机内部「建议/自动」通道用的值 |
 | 事务码 | `setSwitch=4`、`getSwitch=3`、`register=1`、`unregister=2` | 哨兵子服务接口 |
 | 回调 | 描述符 `ISentryModeStatusListener`，`code=1` = `onSwitchStsChanged(type, sts)` | 回调桩只处理这一条，其余回成功，避免车机侧广播时抛 `RemoteException` |
+| 整车服务事务码 | `queryBinder=1`、`read=4` | 整车 Binder 池取子服务 / 按 key 读值 |
+| `POOL_BMS` | 10 | 整车 Binder 池里 BMS 子服务的索引 |
+| `READ_SUCCESS` / `READ_REQUESTED_CODE` | 2000 / 2000 | 回包成功码（且回包里 `has` 非 0）才算有效读数 ／ 请求里写的「期望返回码」；两者碰巧同值，语义不同，别合成一个 |
 
 ## 5 分层与模块
 
 依赖方向：`ui → core/model`；`service → core/dvr + core/rearm + core/data`；`core/dvr → core/rearm 接口 + core/model`。`core/rearm` 与 `core/model` 是纯 Kotlin（可 JVM 单测）；`core/data` 多数依赖 Android，例外是 `EventCodec`/`LogRetention`。
+`DvrSentryChannel` 同时实现 `SentryChannel` 与 `SocSource`：同一条 Binder 会话里既下发哨兵指令，也读电量——控制器只认两个接口，不知道 Binder 长什么样。
 
 ```mermaid
 flowchart TB
@@ -61,10 +78,12 @@ flowchart TB
     KC[KeeperController]
     RP[RearmPolicy]
     IF[SentryChannel / ChannelEvent / RequestResult]
+    SOC[SocSource]
   end
   subgraph DVR[core/dvr · Binder 适配]
     DS[DvrSentryChannel]
     DB[DvrBinder]
+    VB[VehicleBinder 电量]
     CSL[CoreServiceLink]
     SCB[StatusCallback]
     PROTO[DvrProtocol 常量]
@@ -85,12 +104,16 @@ flowchart TB
   Boot --> AC
   Boot --> KService
   KC --> IF
+  KC --> SOC
   KC --> RP
   IF -.实现.-> DS
+  SOC -.实现.-> DS
   DS --> DB
+  DS --> VB
   DS --> CSL
   DS --> SCB
   DB --> PROTO
+  VB --> PROTO
   CSL --> PROTO
   KC --> MODEL
   VM --> MODEL
@@ -107,6 +130,8 @@ flowchart TB
 - `SentryKeeperApp.onCreate()` 建唯一 `AppContainer`：`applicationScope`（Default）、`EventLogger`、`SettingsRepository`、`KeeperRuntime`（`MutableStateFlow`）。`EventLogger.start()` 在 `AppContainer.init` 里调用。
 - `KeeperService.onCreate()`：前台通知 + 通知文案跟随 `runtime`；用 `lifecycleScope` 建 `DvrSentryChannel` 和 `KeeperController`，`controller.start()`；注册屏幕开关广播。
 - `KeeperController.start()`：重置运行时 → 订阅 `channel.events`、订阅设置变化 → `startAttach()` → `pollLoop()`。服务销毁走 `controller.stop()`：取消全部 Job、`channel.close()` 注销监听 + 解绑、取消通知、注销广播、`stopForeground`。进程死亡走 `START_STICKY`，重建时不再判断开关（服务已被拉起），开机自启只由 `BootReceiver` 判断。
+- `KeeperRuntime` 里多三格电量：`socPercent`（0–100，null = 读不到）/ `socReadAt`（那次读数的时刻）/ `gateBlocked`（闸门是否正拦着，带「阈值 + 3」滞回）。界面只读这三格，不自己读通道；读数只在内存、不持久化，服务停止即清零。
+- `gateBlocked` 在**每次电量刷新之后**与**闸门设置变化时**即时重算（只写这一格，不写事件、不碰轮次），所以阈值一拖过当前电量，卡上立刻「已拦截」、手动按钮立刻置灰；电量回升过放行线也立刻恢复。
 
 ## 7 线程与调度
 
@@ -177,7 +202,9 @@ flowchart TD
   Q -- 否 --> R[generation++ / episodeStart=now / attempts=0]
   R --> S1{autoRearm?}
   S1 -- 否 --> SKIP[record episode_skip]
-  S1 -- 是 --> L[record episode_start]
+  S1 -- 是 --> G{低电量闸门放行?}
+  G -- 否 --> GS[record gate_skip<br/>结束本轮：不下发 / 不回读 / 不进暂停]
+  G -- 是 --> L[record episode_start]
   L --> W[按绝对偏移 15s/40s/80s/150s/300s 逐枪]
   W --> C1{generation 变了?}
   C1 -- 是 --> SK1[attempt_skip 轮次已更换]
@@ -185,11 +212,19 @@ flowchart TD
   C2 -- 否 --> SK2[attempt_skip autoRearm=false]
   C2 -- 是 --> C3{状态已是 ON?}
   C3 -- 是 --> SK3[attempt_skip 状态已变]
-  C3 -- 否 --> SEND[requestOn → 3s 回读 → observe src=verify]
+  C3 -- 否 --> G2{闸门放行?}
+  G2 -- 否 --> GS
+  G2 -- 是 --> SEND[requestOn → 3s 回读 → observe src=verify]
   SEND --> ONQ{回读 ON?}
   ONQ -- 是 --> END[episode 结束]
   ONQ -- 否 --> W
 ```
+
+闸门只有两个判定点，都在「准备下发」之前：`startEpisode` 决定开不开轮次时判一次（整轮直接不开，连 `episode_start` 都不写），`requestOn` 真正下发前再判一次（手动入口、以及轮次开始后电量回落都靠它）。命中即结束本轮：`gate_skip` 只在**一段连续拦截**的第一条记一次，之后每次判定只写 `log()`；不下发、不回读、不累计失败、也不进「已暂停」。电量读数 5 分钟内复用，判定本身不额外发读请求。
+
+闸门的**状态重算**与**判定**是两件事，别混。重算（`evaluateGate`）由电量刷新、闸门设置变化触发，只把「拦没拦」写进 `KeeperRuntime.gateBlocked`、不写事件、不动轮次；判定（`gateAllows`）只在上面两个下发点各调一次，命中才写 `gate_skip` 并结束本轮。滞回只在内存里：已拦时需回升到「阈值 + 3」才放行；**阈值或闸门开关一变就清掉粘滞状态、按新设置重算一次**（拦不拦只看 `soc < 新阈值`），所以把阈值调低到当前电量以下，下一次判定立即放行，不会被旧滞回线多拦一轮。
+
+界面文案（规范见 `design/LAYOUT.md`）：状态行按三档写——未拦 `电量 62% · 高于阈值，正常补开`；跌破阈值 `已拦截：电量 18% < 20%`；落在滞回带（`阈值 ≤ 电量 < 阈值 + 3`）写 `已拦截：电量 22% · 回升到 23% 自动放行`（此时电量已经高于阈值，不许再写「< 阈值」）。说明行在被拦时改说 `需要时可从车机下拉菜单开启哨兵`，闸门开但未拦截 / 闸门关时仍说阈值。只有状态行用 `error` 色。
 
 `observe(src=verify)` 收到 OFF **不会**再开新轮（避免回读又触发一轮）；ON 才 `recordSuccess + endEpisode`。
 
@@ -200,6 +235,7 @@ sequenceDiagram
   participant KC as KeeperController
   participant DS as DvrSentryChannel
   participant Dvr as DvrService
+  KC->>KC: gateAllows()（见 8.3；不放行就到此为止）
   KC->>KC: record attempt_send
   KC->>DS: requestOn()
   alt sentry binder 可用
@@ -246,6 +282,8 @@ flowchart LR
   UI -- 恢复 --> C1[startForegroundService ACTION_RESUME_REARM]
 ```
 
+「手动开启一次」在界面上还有一道守卫：`KeeperUiState.gateBlocking` 为真时直接提示「低电量已拦截，未下发」、不发 Intent——界面状态可能比判定晚一拍，不拦就会谎报「已下发一次」；真正的判定仍只在 `gateAllows`。
+
 ## 9 参数与常量
 
 | 项 | 值 | 位置 |
@@ -260,6 +298,11 @@ flowchart LR
 | 连续无效上限 | 3 次 → 暂停 | `MAX_CONSECUTIVE_UNSTABLE` |
 | 成功频率窗口 | 30min 内成功 >= 4 次 → 暂停 | `SUCCESS_WINDOW_MS` / `MAX_SUCCESS_IN_WINDOW` |
 | 下发后回读延迟 | 3s | `requestOn` |
+| 闸门阈值 | 默认 20%，范围 15–50%，步长 5（8 档） | `KeeperSettings.GATE_THRESHOLD_*` |
+| 闸门滞回 | 已拦截时需回升到「阈值 + 3」才放行 | `KeeperSettings.GATE_HYSTERESIS_PERCENT` |
+| 闸门状态重算 | 每次电量刷新后、闸门设置（开关 / 阈值）变化后；只改运行态、不写事件 | `refreshSoc` / `observeSettings` |
+| 电量读数复用 | 5 分钟；过期在判定前重读一次 | `KeeperController.SOC_TTL_MS` |
+| 电量读数时机 | 巡检（已连接）顺带读；闸门判定前按需读（共用同一份缓存） | `pollLoop` / `gateAllows` |
 
 偏移是**绝对偏移**（相对 episodeStart 计时，不累加）：每枪执行前先看当前状态，已变开就取消后续轮次；5 枪打完仍为关且车机还醒着，最后一枪 5 分钟后由巡检再续一轮。
 
@@ -275,6 +318,8 @@ flowchart LR
 | `rearm_on_screen_off` | true | 屏幕熄灭 10s 后仍 OFF 是否补开 |
 | `theme_mode` | SYSTEM | 自动 / 浅色 / 深色 |
 | `keeper_enabled` | null | 用户上次显式开/关；null=未知→开机不自启 |
+| `gate_enabled` | true | 低电量闸门总开关；关掉 = 电量不再影响补开（滑杆置灰） |
+| `gate_threshold` | 20 | 闸门阈值（15–50，写入前夹紧到范围内） |
 
 ## 11 失败兜底（静默）
 
@@ -304,6 +349,7 @@ flowchart LR
 
 - logcat 标签 `SentryKeeper`（E 级）；同一事件写 JSONL、写界面最近 300 条；进程启动时回填当天文件最后 200 条，重启后仍有上下文。保留策略：按天分文件，单文件 2 MB 轮转，只保留最近 7 天、总量 ≤ 5 MB，超出从最旧删；清理只在 `EventLogger.start()`（进程启动）跑一次，不是定时清理。
 - 事件类型：轮次开始 / 每枪结果 / 回读结论 / 通道状态 / 服务启停 / 开关切换。新增事件只加 `EventLogger.record(...)` 调用点，界面自动显示。判定「哨兵是否生效」看事件日志与车机系统日志，不看截图。
+- 电量两个事件：`soc_unavailable`（`err` = 读不到的原因：`null`（车机明确回了非成功码）/ `越界或非有限: …` / 异常串——电量源用异常表达原因，例如 `java.lang.SecurityException: …`、`java.lang.IllegalStateException: 整车服务不可用`、`RemoteException`；**一段连续读不到只记一条**）与 `gate_skip`（`soc` / `threshold` / `reason`；同样只在**一段连续拦截**的第一条记一次，避免每枪刷屏；每枪细节走 `log()`）。
 
 ## 13 代码地图
 
@@ -320,8 +366,10 @@ flowchart LR
 | `core/rearm/KeeperController.kt` | 全部补开时序：attach、巡检、episode、失败保护、手动恢复 |
 | `core/rearm/RearmPolicy.kt` | 绝对偏移表 + 描述 |
 | `core/rearm/SentryChannel.kt` | 通道接口：events / connect / requestOn / readStatus / close |
-| `core/dvr/DvrSentryChannel.kt` | Binder 实现：绑定、换取 Binder、注册监听、set/get、断线重连 |
+| `core/rearm/SocSource.kt` | 电量能力接口（纯 Kotlin）：`readPercent()`；读不到抛异常说明原因，车机明确回非成功码才返回 null |
+| `core/dvr/DvrSentryChannel.kt` | Binder 实现：绑定、换取 Binder、注册监听、set/get、断线重连；同时实现 `SocSource`（取 / 缓存 BMS 子服务、读电量） |
 | `core/dvr/DvrBinder.kt` | `IDvr` / `ISentryModeManager` 的 Parcel 调用（取子服务、getSwitch、setSwitch、注册/注销回调） |
+| `core/dvr/VehicleBinder.kt` | 整车服务：从 Binder 池取 BMS 子服务、按 key 读 Float（只读电量） |
 | `core/dvr/CoreServiceLink.kt` | 核心服务管理器调用（绑定 / 换 Binder / 注销三段）+ 监听桩 |
 | `core/dvr/StatusCallback.kt` | 状态回调桩（`code=1`：type、sts） |
 | `core/dvr/DvrProtocol.kt` | 包名 / 描述符 / 开关事务码 / 开关类型常量 |
@@ -337,6 +385,7 @@ flowchart LR
 | 想改什么 | 去哪 |
 |---|---|
 | 补开时间表 / 枪数 | `RearmPolicy.offsets`（同步 README、本文件、LAYOUT 文案） |
+| 闸门阈值范围 / 滞回 | `KeeperSettings.GATE_THRESHOLD_*`（范围、步长）、`KeeperSettings.GATE_HYSTERESIS_PERCENT`（判定与界面文案共用）；文案同步 `design/LAYOUT.md` |
 | 失败保护阈值 | `KeeperController` 的 `UNSTABLE_WINDOW_MS` / `MAX_CONSECUTIVE_UNSTABLE` / `SUCCESS_WINDOW_MS` / `MAX_SUCCESS_IN_WINDOW` |
 | 巡检 / 重试节奏 | `pollLoop` / `ATTACH_RETRY` |
 | 新增事件类型 | `EventLogger.record(...)` 调用点；界面自动显示，无需改 UI |
@@ -349,7 +398,7 @@ flowchart LR
 
 | 测试 | 覆盖 |
 |---|---|
-| `KeeperControllerTest` | 绝对偏移定时、状态变化取消、verify=OFF 不开新轮、新 OFF 作废旧轮、autoRearm 关闭、屏幕熄灭 10s、attach 后 20s 补开、3 次无效暂停、频率超限暂停、手动恢复、stop 取消 |
+| `KeeperControllerTest` | 绝对偏移定时、状态变化取消、verify=OFF 不开新轮、新 OFF 作废旧轮、autoRearm 关闭、屏幕熄灭 10s、attach 后 20s 补开、3 次无效暂停、频率超限暂停、手动恢复、stop 取消；电量：巡检写入运行态、读数 5 分钟复用、0% 是合法读数、null / 越界 / 非有限 / 抛异常一律不可用且只记一条、跌破阈值拦截且不进暂停、手动入口同样被拦、回升到阈值 + 3 才放行、调低阈值后下一判定即放行、一段连续拦截只记一条 `gate_skip`、拦截不计失败也不挡失败保护、电量刷新与设置变化即时重算闸门状态（不写事件）、阈值调低到电量以下立刻放行、闸门关掉照常补开、`soc_unavailable` 的 `err` 带原因文本 |
 | `RearmPolicyTest` | 偏移表顺序 / 越界 / 描述 |
 | `EventCodecTest` | 字段顺序 / 转义、解析、空 detail、坏行 |
 | `LogRetentionTest` | 轮转阈值、7 天过期、总量超限按最旧删、空列表 |
@@ -360,6 +409,8 @@ flowchart LR
 - 真车（单一车型，Android 11）：解锁后状态回调约 2 ms 到达；补开在 +20 s 下发，整车约 94 ms 回推「开」；轮次令牌生效，无多余下发；离车 5 分钟车机未下电、哨兵保持开。
 - 多轮解锁后 15 s 补开、回读确认；锁车后 2 分钟以上没有新的 OFF。升级安装后按「无记忆值不自启」运行，界面点「开启」后服务起、通道接入、回读「开」并补开成功。开机自启：完整重启车机后（开关为开、期间未打开 App）自动补开，开关为关时重启不起服务。
 - 模拟器（无车机服务）：`bindService` 返回 false 属预期，界面一直「通道连接中…」并重试；主题切换、关于弹窗、日志条数上限可验，界面不崩。
+- 模拟器验收（2026-12-06，debug 包，`wm size 1706x880` / `wm density 160`）：闸门卡在左列第三张（补开卡与使用说明之间），标题 / Switch / 状态行 / 滑杆 / 说明行与 `design/preview/index.html` 的 `soc-missing` 场景一致；关掉闸门 → 状态行仍是「电量不可用 · 照常补开」（模拟器读不到电量，对应预览里的 `soc-missing`）、说明行变「闸门已关闭，电量不再影响补开」、滑杆置灰；滑杆拉到 50 → 说明行变「电量低于 50% 时不补开（自动与手动都不发）」；`am force-stop` 后重启，开关与阈值都从 DataStore 复原；矮窗口左列滚动可达说明卡；`logcat -b crash` 为空。
+- **这一轮没验到的**：真车上的电量通道（`VehicleServerService` → BMS → `BMS_SOC_PERCENT` 实读）与「已拦截」态（要真实低电量再触发一次 OFF）。模拟器没有整车服务，也不为验收造假数据；判定分支由单测覆盖、界面四态由设计预览覆盖，真车补验要等车机可连。
 
 ## 17 行为约定（改代码时不要破）
 
@@ -371,6 +422,7 @@ flowchart LR
 6. **不依赖门锁状态**：车机拿不到门锁/解防状态，只用「哨兵变 OFF」与「屏幕熄灭」两个可观测信号。
 7. **不改车机系统**：不反编译、不替换系统包、不 root；OTA 改名导致失效时只记日志、界面显示通道异常。
 8. **回调内不做重活**：Binder 回调只更新状态与投递事件，IO 与定时动作交给协程/服务。
+9. **低电量闸门**：电量低于阈值时不补开——「不补开」限定为**补开服务运行期间**的补发入口（四路自动触发 + 手动补发）：不下发、不回读、不累计失败、不进「已暂停」；服务停止时界面上的「手动开启一次」走建议卡片通道、没有电量读数，按 fail-open 放行。电量读不到就放行（fail-open），不让逆向通道的失效拖死主功能；拦截不等于暂停，也不改变「只申请开、不主动关」。
 
 ## 18 已知限制
 

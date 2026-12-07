@@ -38,6 +38,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -45,6 +47,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -65,9 +68,11 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mg4.sentrykeeper.core.data.LogEntry
+import com.mg4.sentrykeeper.core.model.KeeperSettings
 import com.mg4.sentrykeeper.core.model.ThemeMode
 import kotlinx.coroutines.delay
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /**
  * 车机主界面。布局与用到的 M3 组件见 `design/LAYOUT.md`：
@@ -82,6 +87,8 @@ fun KeeperScreen(
     onToggleKeeper: () -> Unit = {},
     onResumeRearm: () -> Unit = {},
     onThemeChange: (ThemeMode) -> Unit = {},
+    onGateToggle: (Boolean) -> Unit = {},
+    onThresholdChange: (Int) -> Unit = {},
 ) {
     var showAbout by rememberSaveable { mutableStateOf(false) }
 
@@ -125,6 +132,12 @@ fun KeeperScreen(
                         state = state,
                         onToggleKeeper = onToggleKeeper,
                         onResumeRearm = onResumeRearm,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    GateCard(
+                        state = state,
+                        onGateToggle = onGateToggle,
+                        onThresholdChange = onThresholdChange,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     HintCard(
@@ -231,7 +244,7 @@ private fun SentryCard(
         CardButton(
             text = "手动开启一次",
             icon = Icons.Outlined.PowerSettingsNew,
-            enabled = !on,
+            enabled = !on && !state.gateBlocking,
             filled = false,
             contentColor = when {
                 off -> colors.onErrorContainer
@@ -260,12 +273,14 @@ private fun KeeperCard(
         else -> "已停止"
     }
     val now = rememberNow(state.nextAttemptAt)
+    // 副文本优先级：暂停 > 已拦截 > 其它——暂停时「点「恢复」再试」不能被闸门文案盖掉
     val meta = when {
         paused -> if (state.pauseReason == PAUSE_FREQUENCY) {
             "补开过于频繁 · 点「恢复」再试"
         } else {
             "补开连续无效 · 点「恢复」再试"
         }
+        state.gateBlocking -> "通道已接入 · 低电量已拦截"
         !running -> "未运行 · 不会自动补开"
         !state.linked -> "通道连接中…"
         state.nextAttemptAt != null -> "通道已接入 · 下次补开 ${formatRemaining(state.nextAttemptAt, now)}"
@@ -312,6 +327,120 @@ private fun KeeperCard(
 
 /** 与 KeeperController 里的暂停原因字符串保持一致。 */
 private const val PAUSE_FREQUENCY = "frequency"
+
+/** M3 Slider 的离散档数：15/20/…/50 共 8 档，steps = 档数 - 2。属界面参数，不是领域常量。 */
+private const val GATE_SLIDER_STEPS =
+    (KeeperSettings.GATE_THRESHOLD_MAX - KeeperSettings.GATE_THRESHOLD_MIN) /
+        KeeperSettings.GATE_THRESHOLD_STEP - 1
+
+/**
+ * 低电量不补开卡：容器与补开卡同色（属本机设置）。
+ * 标题 + 右侧开关；状态行紧跟标题、排在滑杆之前（矮窗口折叠时先看到「已拦截」）；最后是说明行。
+ * 拦截时只有状态行用 error 色，其余文字一律 onSurfaceVariant；不给整卡换容器色、不加图标。
+ */
+@Composable
+private fun GateCard(
+    state: KeeperUiState,
+    onGateToggle: (Boolean) -> Unit,
+    onThresholdChange: (Int) -> Unit,
+    modifier: Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val blocked = state.gateBlocking
+    // 滑杆先跟手，再写设置仓：不让 DataStore 往返把拇指拽回去
+    var sliderValue by remember(state.gateThreshold) {
+        mutableFloatStateOf(state.gateThreshold.toFloat())
+    }
+    Card(
+        modifier = modifier,
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(
+            containerColor = colors.surfaceContainerHigh,
+            contentColor = colors.onSurface,
+        ),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "低电量不补开",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                Switch(
+                    checked = state.gateEnabled,
+                    onCheckedChange = onGateToggle,
+                )
+            }
+            Text(
+                text = gateStatusText(state),
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (blocked) colors.error else colors.onSurfaceVariant,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+            Slider(
+                value = sliderValue,
+                onValueChange = {
+                    sliderValue = it
+                    onThresholdChange(it.roundToInt())
+                },
+                valueRange = KeeperSettings.GATE_THRESHOLD_MIN.toFloat()..
+                    KeeperSettings.GATE_THRESHOLD_MAX.toFloat(),
+                steps = GATE_SLIDER_STEPS,
+                enabled = state.gateEnabled,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+            Text(
+                text = gateSupportText(state),
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+/**
+ * 状态行（与设计预览一致）：读不到 → 闸门关 → 已拦截 → 高于阈值。
+ * 已拦截分两句：跌破阈值时写「电量 18% < 20%」；落在滞回带（阈值 ≤ 电量 < 阈值 + 3）时
+ * 不能再说「< 阈值」，改写还要回升到哪一档才放行。
+ */
+private fun gateStatusText(state: KeeperUiState): String {
+    val percent = state.socPercent
+    val threshold = state.gateThreshold
+    return when {
+        percent == null -> "电量不可用 · 照常补开"
+        !state.gateEnabled -> "电量 ${socValue(percent)}% · 闸门已关，照常补开"
+        state.gateBlocking && percent < threshold ->
+            "已拦截：电量 ${socValue(percent)}% < $threshold%"
+        state.gateBlocking ->
+            "已拦截：电量 ${socValue(percent)}% · 回升到 ${threshold + KeeperSettings.GATE_HYSTERESIS_PERCENT}% 自动放行"
+        else -> "电量 ${socValue(percent)}% · 高于阈值，正常补开"
+    }
+}
+
+/**
+ * 说明行：被拦时单独说一句「还能去哪开哨兵」（US9）；未拦截 / 闸门关时保留阈值说明
+ * （被拦时阈值已经写在状态行里，不重复）。
+ */
+private fun gateSupportText(state: KeeperUiState): String = when {
+    state.gateBlocking -> "需要时可从车机下拉菜单开启哨兵"
+    state.gateEnabled ->
+        "电量低于 ${state.gateThreshold}% 时不补开（自动与手动都不发）"
+    else -> "闸门已关闭，电量不再影响补开"
+}
+
+/** 电量数字：整数不显示小数，非整数保留一位。 */
+private fun socValue(percent: Float): String =
+    if (percent == percent.toInt().toFloat()) {
+        percent.toInt().toString()
+    } else {
+        String.format(Locale.US, "%.1f", percent)
+    }
 
 @Composable
 private fun StatusCard(
@@ -477,7 +606,7 @@ private val HINT_ITEMS = listOf(
     "自动补开按 15s / 40s / 80s / 150s / 5min 退避重试，观测到「已开启」即停。",
     "只申请开启、不主动关闭：停用 App 只停自动补开，不会把哨兵关掉。",
     "连续补开无效会自动暂停；服务重启或下次开机按开关记忆自动恢复。",
-    "尾门开着时补开会被整车拒绝；车辆电量低时同样会被拒绝。",
+    "尾门开着时补开会被整车拒绝；电量很低时补开也可能一直不成功。",
 )
 
 @Composable
@@ -619,6 +748,7 @@ private fun PreviewLight() {
                 status = -1,
                 themeMode = ThemeMode.LIGHT,
                 entries = previewEntries(),
+                socPercent = 62f,
             ),
         )
     }
@@ -636,6 +766,7 @@ private fun PreviewDark() {
                 themeMode = ThemeMode.DARK,
                 entries = previewEntries(),
                 nextAttemptAt = System.currentTimeMillis() + 12_000,
+                socPercent = 62f,
             ),
         )
     }
@@ -654,6 +785,24 @@ private fun PreviewPaused() {
                 entries = previewEntries(),
                 paused = true,
                 pauseReason = "unstable",
+            ),
+        )
+    }
+}
+
+@Preview(name = "Gated", widthDp = 1706, heightDp = 880, showBackground = true)
+@Composable
+private fun PreviewGated() {
+    SentryKeeperTheme(ThemeMode.LIGHT) {
+        KeeperScreen(
+            state = KeeperUiState(
+                running = true,
+                linked = true,
+                status = 2,
+                themeMode = ThemeMode.LIGHT,
+                entries = previewEntries(),
+                socPercent = 18f,
+                gateBlocked = true,
             ),
         )
     }

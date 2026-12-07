@@ -8,6 +8,7 @@ import com.mg4.sentrykeeper.core.rearm.ChannelEvent
 import com.mg4.sentrykeeper.core.rearm.LogSink
 import com.mg4.sentrykeeper.core.rearm.RequestResult
 import com.mg4.sentrykeeper.core.rearm.SentryChannel
+import com.mg4.sentrykeeper.core.rearm.SocSource
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -21,7 +22,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 class DvrSentryChannel(
     private val context: Context,
     private val logger: LogSink,
-) : SentryChannel {
+) : SentryChannel, SocSource {
 
     private val io = Dispatchers.IO.limitedParallelism(1)
     private val mutex = Mutex()
@@ -41,6 +42,19 @@ class DvrSentryChannel(
 
     @Volatile
     private var sentry: IBinder? = null
+
+    /** 整车服务 Binder 池与 BMS 子服务：只在读电量时按需取一次，然后复用。 */
+    @Volatile
+    private var vehicle: IBinder? = null
+
+    @Volatile
+    private var bms: IBinder? = null
+
+    /** 丢掉整车服务 / BMS 子服务的缓存：断线、关闭、读失败后下一轮重取。 */
+    private fun clearBmsCache() {
+        vehicle = null
+        bms = null
+    }
 
     private var callback: StatusCallback? = null
     private var pendingCore: CompletableDeferred<IBinder?>? = null
@@ -74,6 +88,7 @@ class DvrSentryChannel(
         core = null
         tps = null
         sentry = null
+        clearBmsCache()
         callback = null
         isConnected = false
         pendingCore?.complete(null)
@@ -225,7 +240,55 @@ class DvrSentryChannel(
         core = null
         tps = null
         sentry = null
+        clearBmsCache()
         callback = null
         isConnected = false
+    }
+
+    /**
+     * 读一次电量。**读不到时抛异常说明原因**（核心链路 / 整车服务 / BMS 子服务取不到，或 Binder 事务失败），
+     * 控制器把 `t.toString()` 写进 `soc_unavailable.err`，维护者才能分清是哪一跳断了；
+     * 只有车机明确回了非成功码才返回 null（那种情况没有任何可读的原因串）。
+     */
+    override suspend fun readPercent(): Float? = withContext(io) {
+        val service = ensureBms()
+        try {
+            VehicleBinder.readSocPercent(service)
+        } catch (t: Throwable) {
+            // 通道可能随 OTA 或休眠失效：丢掉缓存，下一轮重取 BMS 子服务；原因原样抛出
+            logger.log("读电量失败: $t")
+            clearBmsCache()
+            throw t
+        }
+    }
+
+    /**
+     * 取 BMS 子服务：整车服务 → 整车 Binder 池 → BMS（索引 10）；取到后缓存复用。
+     * 取不到就抛带中文信息的异常（Binder 事务异常原样抛），别把原因吞成 null。
+     */
+    private fun ensureBms(): IBinder {
+        bms?.let { return it }
+        val coreBinder = core ?: throw IllegalStateException("核心链路未就绪：CoreServiceManager 未绑定")
+        val tpsName = tps ?: throw IllegalStateException("核心链路未就绪：核心服务会话未建立")
+        val pool = try {
+            vehicle ?: CoreServiceLink.getServiceBinder(
+                coreBinder,
+                tpsName,
+                DvrProtocol.VEHICLE_SERVICE,
+                DvrProtocol.VEHICLE_SUB_NAME,
+            )?.also { vehicle = it } ?: throw IllegalStateException("整车服务不可用")
+        } catch (t: Throwable) {
+            logger.log("取整车服务失败: $t")
+            clearBmsCache()
+            throw t
+        }
+        return try {
+            VehicleBinder.querySubService(pool, DvrProtocol.POOL_BMS)?.also { bms = it }
+                ?: throw IllegalStateException("BMS 子服务不可用")
+        } catch (t: Throwable) {
+            logger.log("取 BMS 子服务失败: $t")
+            clearBmsCache()
+            throw t
+        }
     }
 }

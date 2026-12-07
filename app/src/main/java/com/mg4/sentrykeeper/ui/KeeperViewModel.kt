@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.mg4.sentrykeeper.SentryKeeperApp
 import com.mg4.sentrykeeper.core.data.LogEntry
 import com.mg4.sentrykeeper.core.dvr.DvrBinder
+import com.mg4.sentrykeeper.core.model.KeeperSettings
 import com.mg4.sentrykeeper.core.model.SentryStatus
 import com.mg4.sentrykeeper.core.model.ThemeMode
 import com.mg4.sentrykeeper.service.KeeperService
@@ -29,7 +30,19 @@ data class KeeperUiState(
     val attemptIndex: Int = 0,
     val paused: Boolean = false,
     val pauseReason: String? = null,
+    /** 最近一次读到的动力电池电量（0–100）；null = 读不到。 */
+    val socPercent: Float? = null,
+    /** 低电量闸门开关（设置项）。 */
+    val gateEnabled: Boolean = true,
+    /** 低电量闸门阈值（15–50 的整数百分比）。 */
+    val gateThreshold: Int = KeeperSettings.GATE_THRESHOLD_DEFAULT,
+    /** 闸门当前是否拦着补开（运行态，界面只读）。 */
+    val gateBlocked: Boolean = false,
 ) {
+    /** 界面上的「已拦截」：闸门开着、真的被拦、而且有电量读数（读不到时 fail-open）。 */
+    val gateBlocking: Boolean
+        get() = gateEnabled && gateBlocked && socPercent != null
+
     val sentryKnown: Boolean
         get() = running && status != SentryStatus.UNKNOWN
 
@@ -62,6 +75,10 @@ class KeeperViewModel(application: Application) : AndroidViewModel(application) 
             attemptIndex = runtime.attemptIndex,
             paused = runtime.paused,
             pauseReason = runtime.pauseReason,
+            socPercent = runtime.socPercent,
+            gateEnabled = settings.gateEnabled,
+            gateThreshold = settings.gateThreshold,
+            gateBlocked = runtime.gateBlocked,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -76,7 +93,32 @@ class KeeperViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /** 低电量闸门开关：写设置仓，控制器监听后立即生效。 */
+    fun onGateToggle(enabled: Boolean) {
+        if (state.value.gateEnabled == enabled) return
+        viewModelScope.launch {
+            container.settings.setGateEnabled(enabled)
+        }
+    }
+
+    /** 低电量闸门阈值：滑杆的离散档位已经是 5 的倍数。 */
+    fun onThresholdChange(threshold: Int) {
+        if (state.value.gateThreshold == threshold) return
+        viewModelScope.launch {
+            container.settings.setGateThreshold(threshold)
+        }
+    }
+
+    /**
+     * 「手动开启一次」。这里是**界面守卫**（被拦时连 Intent 都不发、也不弹「已下发一次」）：
+     * 真正的拦截判定在 `KeeperController.gateAllows`，界面状态可能比它晚一拍，所以两处都要拦。
+     */
     fun openOnce() {
+        if (state.value.gateBlocking) {
+            // 闸门开着、有读数且被拦：什么都没发，别谎报已下发
+            _events.tryEmit("低电量已拦截，未下发")
+            return
+        }
         val app = getApplication<Application>()
         try {
             if (container.runtime.value.running) {
@@ -87,6 +129,8 @@ class KeeperViewModel(application: Application) : AndroidViewModel(application) 
                 )
                 _events.tryEmit("已下发一次")
             } else {
+                // 边界：服务没跑就没有电量读数、也没有控制器，这条「手动开启一次」走建议卡片通道，
+                // 按 fail-open 放行——低电量闸门只管服务运行期间的补发入口（见 docs/ARCHITECTURE.md §17 第 9 条）。
                 app.startService(DvrBinder.suggestOnIntent())
                 _events.tryEmit("已通过建议卡片通道下发一次")
             }

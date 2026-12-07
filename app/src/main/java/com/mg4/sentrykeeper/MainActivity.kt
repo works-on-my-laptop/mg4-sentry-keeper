@@ -66,8 +66,10 @@ class MainActivity : ComponentActivity() {
                         state = state,
                         onOpenOnce = viewModel::openOnce,
                         onToggleKeeper = viewModel::toggleKeeper,
-                    onResumeRearm = viewModel::resumeRearm,
+                        onResumeRearm = viewModel::resumeRearm,
                         onThemeChange = viewModel::setThemeMode,
+                        onGateToggle = viewModel::onGateToggle,
+                        onThresholdChange = viewModel::onThresholdChange,
                     )
                 }
             }

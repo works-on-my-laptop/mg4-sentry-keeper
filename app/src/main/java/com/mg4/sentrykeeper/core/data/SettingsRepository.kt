@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.mg4.sentrykeeper.core.model.KeeperSettings
@@ -30,6 +31,8 @@ class SettingsRepository(
         val rearmOnScreenOff = booleanPreferencesKey("rearm_on_screen_off")
         val themeMode = stringPreferencesKey("theme_mode")
         val keeperEnabled = booleanPreferencesKey("keeper_enabled")
+        val gateEnabled = booleanPreferencesKey("gate_enabled")
+        val gateThreshold = intPreferencesKey("gate_threshold")
     }
 
     val settings: Flow<KeeperSettings> = context.settingsDataStore.data
@@ -59,11 +62,29 @@ class SettingsRepository(
         context.settingsDataStore.edit { it[Keys.rearmOnScreenOff] = value }
     }
 
-    private fun toSettings(preferences: Preferences): KeeperSettings = KeeperSettings(
-        autoRearm = preferences[Keys.autoRearm] ?: true,
-        rearmOnBoot = preferences[Keys.rearmOnBoot] ?: true,
-        rearmOnScreenOff = preferences[Keys.rearmOnScreenOff] ?: true,
-        themeMode = ThemeMode.fromKey(preferences[Keys.themeMode]),
-        keeperEnabled = preferences[Keys.keeperEnabled],
-    )
+    suspend fun setGateEnabled(value: Boolean) {
+        context.settingsDataStore.edit { it[Keys.gateEnabled] = value }
+    }
+
+    suspend fun setGateThreshold(value: Int) {
+        context.settingsDataStore.edit { it[Keys.gateThreshold] = clampThreshold(value) }
+    }
+
+    /** 阈值只在这一个范围里：读与写都过它，不在两处各写一遍夹紧逻辑。 */
+    private fun clampThreshold(value: Int): Int =
+        value.coerceIn(KeeperSettings.GATE_THRESHOLD_MIN, KeeperSettings.GATE_THRESHOLD_MAX)
+
+    private fun toSettings(preferences: Preferences): KeeperSettings {
+        val threshold =
+            preferences[Keys.gateThreshold] ?: KeeperSettings.GATE_THRESHOLD_DEFAULT
+        return KeeperSettings(
+            autoRearm = preferences[Keys.autoRearm] ?: true,
+            rearmOnBoot = preferences[Keys.rearmOnBoot] ?: true,
+            rearmOnScreenOff = preferences[Keys.rearmOnScreenOff] ?: true,
+            themeMode = ThemeMode.fromKey(preferences[Keys.themeMode]),
+            keeperEnabled = preferences[Keys.keeperEnabled],
+            gateEnabled = preferences[Keys.gateEnabled] ?: true,
+            gateThreshold = clampThreshold(threshold),
+        )
+    }
 }

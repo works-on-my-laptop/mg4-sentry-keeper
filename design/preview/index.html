@@ -247,6 +247,7 @@
       <option value="on-run-empty">已开启 · 补开运行中（空日志）</option>
       <option value="paused">已关闭 · 补开已暂停</option>
       <option value="gated">已关闭 · 低电量拦截</option>
+      <option value="gated-returning">已关闭 · 低电量拦截（等回升）</option>
       <option value="gate-disabled">已关闭 · 闸门关闭（电量低也补开）</option>
       <option value="soc-missing">已关闭 · 电量读不到</option>
       <option value="about">关于弹窗</option>
@@ -359,6 +360,7 @@
   "use strict";
 
   // soc：当前电量百分比，null = 读不到；gate：低电量闸门开关；threshold：阈值（默认 20）
+  // blocked：该场景从「已拦截」出发（滞回带：电量已回到阈值以上、还差一点到阈值 + 3）
   var SCENES = {
     "on-run":          { sentry: "on",      keeper: "on",  link: "on",  log: "full", gate: "on", soc: 62 },
     "off-run":         { sentry: "off",     keeper: "on",  link: "on",  log: "full", gate: "on", soc: 62 },
@@ -369,6 +371,7 @@
     "on-run-empty":    { sentry: "on",      keeper: "on",  link: "on",  log: "empty", gate: "on", soc: 62 },
     "paused":          { sentry: "off",     keeper: "on",  link: "on",  log: "full", gate: "on", soc: 62, paused: true },
     "gated":           { sentry: "off",     keeper: "on",  link: "on",  log: "gated", gate: "on", soc: 18 },
+    "gated-returning": { sentry: "off",     keeper: "on",  link: "on",  log: "gated", gate: "on", soc: 22, blocked: true },
     "gate-disabled":   { sentry: "off",     keeper: "on",  link: "on",  log: "full", gate: "off", soc: 18 },
     "soc-missing":     { sentry: "off",     keeper: "on",  link: "on",  log: "nous", gate: "on", soc: null },
     "about":           { sentry: "on",      keeper: "on",  link: "on",  log: "full", gate: "on", soc: 62, about: true }
@@ -461,16 +464,21 @@
     });
 
     // 低电量闸门：开关状态以控件为准（预览里可手动切换），阈值取滑杆
+    // blocked 场景（滞回带）从「已拦截」出发，按滞回规则放行：电量 ≥ 阈值 + 3 才解除
+    var HYSTERESIS = 3;
     var gateOn = el("gateSwitch").checked;
     var threshold = Number(el("gateRange").value);
     var soc = (s.soc === undefined) ? null : s.soc;
-    var blocked = gateOn && soc !== null && soc < threshold;
+    var blocked = gateOn && soc !== null &&
+      (s.blocked === true ? soc < threshold + HYSTERESIS : soc < threshold);
 
     el("gateSwitch").disabled = false;
     el("gateRange").disabled = !gateOn;
-    el("gateSupport").textContent = gateOn
-      ? "电量低于 " + threshold + "% 时不补开（自动与手动都不发）"
-      : "闸门已关闭，电量不再影响补开";
+    el("gateSupport").textContent = blocked
+      ? "需要时可从车机下拉菜单开启哨兵"
+      : (gateOn
+        ? "电量低于 " + threshold + "% 时不补开（自动与手动都不发）"
+        : "闸门已关闭，电量不再影响补开");
 
     var status = el("gateStatus");
     var warn = false;
@@ -479,7 +487,9 @@
     } else if (!gateOn) {
       status.textContent = "电量 " + soc + "% · 闸门已关，照常补开";
     } else if (blocked) {
-      status.textContent = "已拦截：电量 " + soc + "% < " + threshold + "%";
+      status.textContent = soc < threshold
+        ? "已拦截：电量 " + soc + "% < " + threshold + "%"
+        : "已拦截：电量 " + soc + "% · 回升到 " + (threshold + HYSTERESIS) + "% 自动放行";
       warn = true;
     } else {
       status.textContent = "电量 " + soc + "% · 高于阈值，正常补开";
@@ -494,7 +504,8 @@
     var keeperCard = el("keeperCard");
     keeperCard.className = "card panel " + (running && !paused ? "tone-run" : "tone-idle");
     el("keeperValue").textContent = paused ? "已暂停" : (running ? "已开启" : "已停止");
-    el("keeperMeta").textContent = blocked ? "通道已接入 · 低电量已拦截" : metaText(s);
+    // 副文本优先级：暂停 > 已拦截 > 其它（暂停时「点「恢复」再试」不许被闸门文案盖掉）
+    el("keeperMeta").textContent = (blocked && !paused) ? "通道已接入 · 低电量已拦截" : metaText(s);
     var toggle = el("keeperToggle");
     toggle.className = "btn " + (running && !paused ? "outlined" : "filled");
     el("keeperText").textContent = paused ? "恢复" : (running ? "关闭" : "开启");
