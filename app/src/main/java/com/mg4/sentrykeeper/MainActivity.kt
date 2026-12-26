@@ -12,12 +12,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.mg4.sentrykeeper.core.model.KeeperSettings
-import com.mg4.sentrykeeper.core.model.ThemeMode
+import com.mg4.sentrykeeper.service.KeeperService
 import com.mg4.sentrykeeper.ui.KeeperScreen
 import com.mg4.sentrykeeper.ui.KeeperViewModel
 import com.mg4.sentrykeeper.ui.SentryKeeperTheme
 import com.mg4.sentrykeeper.ui.applySystemBars
-import com.mg4.sentrykeeper.ui.resolveDark
 import com.mg4.sentrykeeper.ui.resolveSurfaceArgb
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -34,7 +33,7 @@ class MainActivity : ComponentActivity() {
 
         applySystemBars(
             window,
-            resolveSurfaceArgb(ThemeMode.SYSTEM, systemDark),
+            resolveSurfaceArgb(systemDark),
             systemDark,
         )
 
@@ -43,12 +42,13 @@ class MainActivity : ComponentActivity() {
                 container.settings.settings.first()
             } ?: KeeperSettings()
 
-            val dark = resolveDark(initial.themeMode, systemDark)
-            applySystemBars(
-                window,
-                resolveSurfaceArgb(initial.themeMode, systemDark),
-                dark,
-            )
+            // 开关记忆是「开」但服务没在跑（用户 force-stop 后再打开 App、或进程被系统回收）：
+            // 界面会一直停在「正在连接」，这里把服务补起来。已运行时不重复决策，重复调用也幂等；
+            // 开机自启仍只由 BootReceiver 负责。
+            if (initial.enabled == true && !container.runtime.value.running) {
+                runCatching { KeeperService.start(this@MainActivity) }
+                    .onFailure { container.logger.log("补启动看守服务失败: $it") }
+            }
 
             setContent {
                 val viewModel: KeeperViewModel = viewModel()
@@ -61,15 +61,14 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                SentryKeeperTheme(state.themeMode) {
+                SentryKeeperTheme {
                     KeeperScreen(
                         state = state,
-                        onOpenOnce = viewModel::openOnce,
-                        onToggleKeeper = viewModel::toggleKeeper,
-                        onResumeRearm = viewModel::resumeRearm,
-                        onThemeChange = viewModel::setThemeMode,
+                        onToggleEnabled = viewModel::onToggleEnabled,
+                        onResumeRearm = viewModel::onResumeRearm,
                         onGateToggle = viewModel::onGateToggle,
                         onThresholdChange = viewModel::onThresholdChange,
+                        onNavigate = viewModel::onNavigate,
                     )
                 }
             }

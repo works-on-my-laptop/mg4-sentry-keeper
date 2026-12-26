@@ -1,0 +1,6 @@
+# Betterleaks 忽略清单：每行是密钥原始字节的 SHA-256（64 位小写十六进制）。
+# 生成：printf '%s' '<密钥>' | betterleaks fingerprint
+# 这里只收确认过的误报或已轮换的历史密钥；不要用路径规则大范围忽略。
+
+# app/build.gradle.kts 的公开 debug 签名口令（android），不是秘密。
+f60ed56a9c8275894022fe5a7a1625c33bdb55b729bb4e38962af4d1613eda25

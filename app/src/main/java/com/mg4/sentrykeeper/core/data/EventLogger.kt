@@ -70,9 +70,8 @@ class EventLogger(
     }
 
     override fun log(message: String) {
-        val timestamp = now()
         val entry = LogEntry(
-            timestamp = timestamp.substring(11, 19),
+            timestamp = now(),
             event = message,
             detail = "",
             raw = "",
@@ -84,7 +83,7 @@ class EventLogger(
         val timestamp = now()
         val json = EventCodec.encode(timestamp, event, extras.toList())
         val entry = EventCodec.toEntry(json)
-            ?: LogEntry(timestamp.substring(11, 19), event, extras.joinToString(", "), json)
+            ?: LogEntry(timestamp, event, extras.joinToString(", "), json)
         channel.trySend(Item.Event(entry, json))
     }
 

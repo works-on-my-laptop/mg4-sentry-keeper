@@ -81,15 +81,25 @@ class KeeperControllerTest {
         }
     }
 
+    /** 统计出口的假实现：只记调用时刻，用来证明「只有回读确认才记一次」。 */
+    private class FakeStats : RearmStatsSink {
+        val calls = mutableListOf<Long>()
+
+        override fun recordSuccess(atMillis: Long) {
+            calls += atMillis
+        }
+    }
+
     private fun TestScope.create(
         channel: FakeChannel,
         settings: MutableStateFlow<KeeperSettings> = MutableStateFlow(
-            KeeperSettings(rearmOnBoot = false),
+            KeeperSettings(),
         ),
         runtime: MutableStateFlow<KeeperRuntime> = MutableStateFlow(KeeperRuntime()),
         log: FakeLog = FakeLog(),
         soc: FakeSoc = FakeSoc(),
         interactive: Boolean = true,
+        stats: RearmStatsSink = RearmStatsSink.Noop,
     ): KeeperController {
         channel.nowProvider = { testScheduler.currentTime }
         return KeeperController(
@@ -101,12 +111,15 @@ class KeeperControllerTest {
             scope = this,
             isInteractive = { interactive },
             now = { testScheduler.currentTime },
+            stats = stats,
         )
     }
 
     @Test
     fun firesAtAbsoluteOffsetsAndClearsCountdown() = runTest {
         val channel = FakeChannel()
+        // 不连核心服务：本用例只测轮次节奏，避开 attach 后 20s 的开机补开与巡检。
+        channel.connectResult = false
         val runtime = MutableStateFlow(KeeperRuntime())
         val log = FakeLog()
         val controller = create(channel, runtime = runtime, log = log)
@@ -153,6 +166,8 @@ class KeeperControllerTest {
     @Test
     fun onStatusCancelsRemainingAttempts() = runTest {
         val channel = FakeChannel()
+        // 不连核心服务：本用例只测轮次节奏，避开 attach 后 20s 的开机补开与巡检。
+        channel.connectResult = false
         val controller = create(channel)
 
         controller.start()
@@ -175,6 +190,8 @@ class KeeperControllerTest {
     @Test
     fun verifyOffDoesNotStartAnotherEpisode() = runTest {
         val channel = FakeChannel()
+        // 不连核心服务：本用例只测轮次节奏，避开 attach 后 20s 的开机补开与巡检。
+        channel.connectResult = false
         val log = FakeLog()
         val controller = create(channel, log = log)
 
@@ -197,6 +214,8 @@ class KeeperControllerTest {
     @Test
     fun newOffReplacesOldGeneration() = runTest {
         val channel = FakeChannel()
+        // 不连核心服务：本用例只测轮次节奏，避开 attach 后 20s 的开机补开与巡检。
+        channel.connectResult = false
         val controller = create(channel)
 
         controller.start()
@@ -215,35 +234,20 @@ class KeeperControllerTest {
         controller.stop()
     }
 
-    @Test
-    fun autoRearmOffSkipsEpisode() = runTest {
-        val channel = FakeChannel()
-        val settings = MutableStateFlow(
-            KeeperSettings(autoRearm = false, rearmOnBoot = false),
-        )
-        val runtime = MutableStateFlow(KeeperRuntime())
-        val log = FakeLog()
-        val controller = create(channel, settings = settings, runtime = runtime, log = log)
-
-        controller.start()
-        runCurrent()
-        channel.emit(ChannelEvent.Status(DvrProtocol.SW_MAIN, SentryStatus.OFF))
-        runCurrent()
-
-        assertTrue(channel.requestTimes.isEmpty())
-        assertNull(runtime.value.nextAttemptAt)
-        assertTrue(log.records.contains("episode_skip"))
-        controller.stop()
-    }
-
+    /** 屏幕熄灭不再有独立开关：10s 后仍为 OFF 就补一轮。 */
     @Test
     fun screenOffStartsEpisodeAfterTenSeconds() = runTest {
         val channel = FakeChannel()
-        channel.isConnected = false
+        // 不连核心服务：本用例只测「屏幕熄灭」这个触发源，避开 attach 后 20s 的开机补开与巡检。
+        channel.connectResult = false
         val controller = create(channel)
 
         controller.start()
         runCurrent()
+        // 先让运行态知道哨兵是关的（真实环境里这来自 attach 的读数）
+        channel.emit(ChannelEvent.Status(DvrProtocol.SW_MAIN, SentryStatus.OFF))
+        runCurrent()
+        // 没有屏幕熄灭时这一轮会在 15s 出枪；熄灭把它改写成 10s 后重开一轮，于是 25s 才出枪
         controller.onScreenOff()
         advanceTimeBy(10_000)
         runCurrent()
@@ -258,8 +262,7 @@ class KeeperControllerTest {
     fun bootRequestRunsTwentySecondsAfterAttach() = runTest {
         val channel = FakeChannel()
         channel.status = SentryStatus.ON
-        val settings = MutableStateFlow(KeeperSettings(rearmOnBoot = true))
-        val controller = create(channel, settings = settings)
+        val controller = create(channel)
 
         controller.start()
         runCurrent()
@@ -284,6 +287,8 @@ class KeeperControllerTest {
     @Test
     fun threeQuickOffsAfterRearmPause() = runTest {
         val channel = FakeChannel()
+        // 不连核心服务：本用例只测轮次节奏，避开 attach 后 20s 的开机补开与巡检。
+        channel.connectResult = false
         val runtime = MutableStateFlow(KeeperRuntime())
         val log = FakeLog()
         val controller = create(channel, runtime = runtime, log = log)
@@ -321,6 +326,8 @@ class KeeperControllerTest {
     @Test
     fun tooManyRearmsInWindowPause() = runTest {
         val channel = FakeChannel()
+        // 不连核心服务：本用例只测轮次节奏，避开 attach 后 20s 的开机补开与巡检。
+        channel.connectResult = false
         val runtime = MutableStateFlow(KeeperRuntime())
         val log = FakeLog()
         val controller = create(channel, runtime = runtime, log = log)
@@ -353,6 +360,8 @@ class KeeperControllerTest {
     @Test
     fun manualResumeClearsPauseAndRetries() = runTest {
         val channel = FakeChannel()
+        // 不连核心服务：本用例只测轮次节奏，避开 attach 后 20s 的开机补开与巡检。
+        channel.connectResult = false
         val runtime = MutableStateFlow(KeeperRuntime())
         val log = FakeLog()
         val controller = create(channel, runtime = runtime, log = log)
@@ -405,6 +414,8 @@ class KeeperControllerTest {
     @Test
     fun unavailableSocIsRecordedOnceAndDoesNotChangeRearmCadence() = runTest {
         val channel = FakeChannel()
+        // 不连核心服务：本用例只测轮次节奏，避开 attach 后 20s 的开机补开与巡检。
+        channel.connectResult = false
         val runtime = MutableStateFlow(KeeperRuntime())
         val log = FakeLog()
         val soc = FakeSoc(percent = null)
@@ -516,7 +527,7 @@ class KeeperControllerTest {
     @Test
     fun socReadingIsReusedForFiveMinutesThenReadAgain() = runTest {
         val channel = FakeChannel()
-        // 不连核心服务：巡检不刷新电量，只观察「下发前读一次」这条路径
+        // 不连核心服务：巡检不刷新电量，只观察「判定前读一次」这条路径
         channel.connectResult = false
         val runtime = MutableStateFlow(KeeperRuntime())
         val soc = FakeSoc(percent = 62f)
@@ -524,20 +535,36 @@ class KeeperControllerTest {
 
         controller.start()
         runCurrent()
-        controller.requestManual()
+        // 第一轮：判定前读一次，之后同一轮的每次下发都复用
+        channel.emit(ChannelEvent.Status(DvrProtocol.SW_MAIN, SentryStatus.OFF))
         runCurrent()
         assertEquals(1, soc.reads)
         assertEquals(62f, runtime.value.socPercent)
 
+        advanceTimeBy(15_000)
+        runCurrent()
+        assertEquals(1, channel.requestTimes.size)
+        assertEquals("同一轮的下发复用 5 分钟内的读数", 1, soc.reads)
+
+        // 结束本轮，2 分钟后再来一轮：读数还在有效期内
+        channel.status = SentryStatus.ON
+        channel.emit(ChannelEvent.Status(DvrProtocol.SW_MAIN, SentryStatus.ON))
+        runCurrent()
         advanceTimeBy(120_000)
         runCurrent()
-        controller.requestManual()
+        channel.status = SentryStatus.OFF
+        channel.emit(ChannelEvent.Status(DvrProtocol.SW_MAIN, SentryStatus.OFF))
         runCurrent()
         assertEquals("5 分钟内的读数复用缓存", 1, soc.reads)
 
+        // 再等 200 秒：累计超过 5 分钟，下一轮判定要重读
         advanceTimeBy(200_000)
         runCurrent()
-        controller.requestManual()
+        channel.status = SentryStatus.ON
+        channel.emit(ChannelEvent.Status(DvrProtocol.SW_MAIN, SentryStatus.ON))
+        runCurrent()
+        channel.status = SentryStatus.OFF
+        channel.emit(ChannelEvent.Status(DvrProtocol.SW_MAIN, SentryStatus.OFF))
         runCurrent()
         assertEquals("超过 5 分钟重读", 2, soc.reads)
         controller.stop()
@@ -585,6 +612,8 @@ class KeeperControllerTest {
     @Test
     fun socAboveThresholdKeepsRearmCadence() = runTest {
         val channel = FakeChannel()
+        // 不连核心服务：本用例只测轮次节奏，避开 attach 后 20s 的开机补开与巡检。
+        channel.connectResult = false
         val runtime = MutableStateFlow(KeeperRuntime())
         val controller = create(channel, runtime = runtime, soc = FakeSoc(percent = 62f))
 
@@ -670,7 +699,9 @@ class KeeperControllerTest {
 
         controller.start()
         runCurrent()
-        controller.requestManual()
+        channel.emit(ChannelEvent.Status(DvrProtocol.SW_MAIN, SentryStatus.OFF))
+        runCurrent()
+        advanceTimeBy(15_000)
         runCurrent()
         assertTrue("跌破阈值即拦", channel.requestTimes.isEmpty())
         assertTrue(runtime.value.gateBlocked)
@@ -678,7 +709,9 @@ class KeeperControllerTest {
         soc.percent = 22f
         advanceTimeBy(301_000)
         runCurrent()
-        controller.requestManual()
+        channel.emit(ChannelEvent.Status(DvrProtocol.SW_MAIN, SentryStatus.OFF))
+        runCurrent()
+        advanceTimeBy(15_000)
         runCurrent()
         assertTrue("阈值 + 2 仍然拦", channel.requestTimes.isEmpty())
         assertTrue(runtime.value.gateBlocked)
@@ -686,7 +719,9 @@ class KeeperControllerTest {
         soc.percent = 23f
         advanceTimeBy(301_000)
         runCurrent()
-        controller.requestManual()
+        channel.emit(ChannelEvent.Status(DvrProtocol.SW_MAIN, SentryStatus.OFF))
+        runCurrent()
+        advanceTimeBy(15_000)
         runCurrent()
         assertEquals("阈值 + 3 才放行", 1, channel.requestTimes.size)
         assertFalse(runtime.value.gateBlocked)
@@ -694,8 +729,9 @@ class KeeperControllerTest {
         controller.stop()
     }
 
+    /** 自动路径被拦时同样不下发，并把电量 / 阈值 / 原因写进 `gate_skip`。 */
     @Test
-    fun manualRequestIsBlockedByLowSoc() = runTest {
+    fun gateSkipEventCarriesSocThresholdAndReason() = runTest {
         val channel = FakeChannel()
         val runtime = MutableStateFlow(KeeperRuntime())
         val log = FakeLog()
@@ -703,13 +739,18 @@ class KeeperControllerTest {
 
         controller.start()
         runCurrent()
-        controller.requestManual()
+        channel.emit(ChannelEvent.Status(DvrProtocol.SW_MAIN, SentryStatus.OFF))
+        runCurrent()
+        // 推到 15s 那一枪：判定点会再判一次，仍然不下发
+        advanceTimeBy(15_000)
         runCurrent()
 
-        assertTrue("手动入口同样不下发", channel.requestTimes.isEmpty())
+        assertTrue("低电量一次都不下发", channel.requestTimes.isEmpty())
         assertTrue(runtime.value.gateBlocked)
         assertEquals(0, log.records.count { it == "attempt_send" })
         assertEquals(1, log.records.count { it == "gate_skip" })
+        assertFalse("拦截不进入暂停", runtime.value.paused)
+        assertEquals(0, log.records.count { it == "rearm_pause" })
 
         val gate = log.fields.single { it.first == "gate_skip" }.second.toMap()
         assertEquals("事件要带电量", 18f, gate["soc"])
@@ -721,9 +762,11 @@ class KeeperControllerTest {
     @Test
     fun loweringThresholdBelowCurrentSocReleasesNextJudgement() = runTest {
         val channel = FakeChannel()
+        // 不连核心服务：本用例只测轮次节奏，避开 attach 后 20s 的开机补开与巡检。
+        channel.connectResult = false
         val runtime = MutableStateFlow(KeeperRuntime())
         val log = FakeLog()
-        val settings = MutableStateFlow(KeeperSettings(rearmOnBoot = false))
+        val settings = MutableStateFlow(KeeperSettings())
         val controller = create(
             channel,
             settings = settings,
@@ -734,14 +777,18 @@ class KeeperControllerTest {
 
         controller.start()
         runCurrent()
-        controller.requestManual()
+        channel.emit(ChannelEvent.Status(DvrProtocol.SW_MAIN, SentryStatus.OFF))
+        runCurrent()
+        advanceTimeBy(15_000)
         runCurrent()
         assertTrue(channel.requestTimes.isEmpty())
         assertTrue(runtime.value.gateBlocked)
 
         settings.value = settings.value.copy(gateThreshold = 15)
         runCurrent()
-        controller.requestManual()
+        channel.emit(ChannelEvent.Status(DvrProtocol.SW_MAIN, SentryStatus.OFF))
+        runCurrent()
+        advanceTimeBy(15_000)
         runCurrent()
 
         assertEquals("阈值调低后下一次判定立即放行", 1, channel.requestTimes.size)
@@ -800,7 +847,9 @@ class KeeperControllerTest {
         soc.percent = 30f
         advanceTimeBy(200_000)
         runCurrent()
-        controller.requestManual()
+        channel.emit(ChannelEvent.Status(DvrProtocol.SW_MAIN, SentryStatus.OFF))
+        runCurrent()
+        advanceTimeBy(15_000)
         runCurrent()
         assertEquals(1, channel.requestTimes.size)
         assertFalse(runtime.value.gateBlocked)
@@ -825,7 +874,7 @@ class KeeperControllerTest {
 
     /**
      * 分 P1：电量刷新（巡检）之后立刻重算闸门状态——只更新运行态，不判定、不下发、不写 gate_skip。
-     * 界面的「已拦截」与手动按钮的置灰都靠这一格跟着读数走。
+     * 界面的「已暂停（低电量）」靠这一格跟着读数走。
      */
     @Test
     fun pollRefreshRecomputesGateStateWithoutJudging() = runTest {
@@ -857,7 +906,7 @@ class KeeperControllerTest {
         controller.stop()
     }
 
-    /** 分 P1：阈值一拖到当前电量之上就立刻拦截，手动入口随即被拦。 */
+    /** 分 P1：阈值一拖到当前电量之上就立刻拦截，下一轮直接不开。 */
     @Test
     fun raisingThresholdAboveSocBlocksImmediately() = runTest {
         val channel = FakeChannel()
@@ -865,7 +914,7 @@ class KeeperControllerTest {
         channel.connectResult = false
         val runtime = MutableStateFlow(KeeperRuntime())
         val log = FakeLog()
-        val settings = MutableStateFlow(KeeperSettings(rearmOnBoot = false))
+        val settings = MutableStateFlow(KeeperSettings())
         val controller = create(
             channel,
             settings = settings,
@@ -876,7 +925,9 @@ class KeeperControllerTest {
 
         controller.start()
         runCurrent()
-        controller.requestManual()
+        channel.emit(ChannelEvent.Status(DvrProtocol.SW_MAIN, SentryStatus.OFF))
+        runCurrent()
+        advanceTimeBy(15_000)
         runCurrent()
         assertEquals("阈值 20%、电量 22%：照常下发", 1, channel.requestTimes.size)
         assertFalse(runtime.value.gateBlocked)
@@ -885,9 +936,11 @@ class KeeperControllerTest {
         runCurrent()
 
         assertTrue("阈值一拖到电量之上就立刻拦截（不等下一次判定）", runtime.value.gateBlocked)
-        controller.requestManual()
+        channel.emit(ChannelEvent.Status(DvrProtocol.SW_MAIN, SentryStatus.OFF))
         runCurrent()
-        assertEquals("手动入口随即被拦", 1, channel.requestTimes.size)
+        advanceTimeBy(15_000)
+        runCurrent()
+        assertEquals("下一轮随即被拦，不再下发", 1, channel.requestTimes.size)
         assertEquals(1, log.records.count { it == "gate_skip" })
         controller.stop()
     }
@@ -902,7 +955,7 @@ class KeeperControllerTest {
         channel.connectResult = false
         val runtime = MutableStateFlow(KeeperRuntime())
         val log = FakeLog()
-        val settings = MutableStateFlow(KeeperSettings(rearmOnBoot = false))
+        val settings = MutableStateFlow(KeeperSettings())
         val controller = create(
             channel,
             settings = settings,
@@ -913,7 +966,9 @@ class KeeperControllerTest {
 
         controller.start()
         runCurrent()
-        controller.requestManual()
+        channel.emit(ChannelEvent.Status(DvrProtocol.SW_MAIN, SentryStatus.OFF))
+        runCurrent()
+        advanceTimeBy(15_000)
         runCurrent()
         assertTrue("电量 16% 低于阈值 20%：拦", runtime.value.gateBlocked)
         assertTrue(channel.requestTimes.isEmpty())
@@ -922,9 +977,11 @@ class KeeperControllerTest {
         runCurrent()
 
         assertFalse("阈值一调低就立刻放行，不等下一次判定", runtime.value.gateBlocked)
-        controller.requestManual()
+        channel.emit(ChannelEvent.Status(DvrProtocol.SW_MAIN, SentryStatus.OFF))
         runCurrent()
-        assertEquals("放行后下一次手动入口照常下发", 1, channel.requestTimes.size)
+        advanceTimeBy(15_000)
+        runCurrent()
+        assertEquals("放行后下一轮照常下发", 1, channel.requestTimes.size)
         assertFalse(runtime.value.gateBlocked)
         controller.stop()
     }
@@ -936,7 +993,7 @@ class KeeperControllerTest {
         val runtime = MutableStateFlow(KeeperRuntime())
         val log = FakeLog()
         val settings = MutableStateFlow(
-            KeeperSettings(rearmOnBoot = false, gateEnabled = false),
+            KeeperSettings(gateEnabled = false),
         )
         val controller = create(
             channel,
@@ -976,6 +1033,95 @@ class KeeperControllerTest {
 
         val err = log.fields.single { it.first == "soc_unavailable" }.second.toMap()["err"]
         assertTrue("事件要带原因文本，实际：$err", err is String && err.contains("DEVICE_GET 未授予"))
+        controller.stop()
+    }
+
+    // ---- 补开统计：只有回读确认「整车已接受」才算成功 ----
+
+    @Test
+    fun acceptedReadbackCountsOneSuccess() = runTest {
+        val channel = FakeChannel()
+        // 不连核心服务：只走「OFF → 15s 下发 → 回读」这条路径，避开 attach 的开机补开。
+        channel.connectResult = false
+        val stats = FakeStats()
+        val controller = create(channel, stats = stats)
+
+        controller.start()
+        runCurrent()
+        channel.emit(ChannelEvent.Status(DvrProtocol.SW_MAIN, SentryStatus.OFF))
+        runCurrent()
+        advanceTimeBy(15_000)
+        runCurrent()
+        assertEquals(listOf(15_000L), channel.requestTimes)
+
+        // 下发 3 秒后回读为「开」= 整车已接受
+        channel.status = SentryStatus.ON
+        advanceTimeBy(3_000)
+        runCurrent()
+
+        assertEquals("回读确认记一次，时刻用控制器自己的时间源", listOf(18_000L), stats.calls)
+        controller.stop()
+    }
+
+    @Test
+    fun rejectedReadbackDoesNotCountSuccess() = runTest {
+        val channel = FakeChannel()
+        channel.connectResult = false
+        val stats = FakeStats()
+        val controller = create(channel, stats = stats)
+
+        controller.start()
+        runCurrent()
+        channel.emit(ChannelEvent.Status(DvrProtocol.SW_MAIN, SentryStatus.OFF))
+        runCurrent()
+        advanceTimeBy(15_000)
+        runCurrent()
+        advanceTimeBy(3_000)
+        runCurrent() // 回读仍是关：整车拒绝
+
+        assertEquals("请求确实发出去了", 1, channel.requestTimes.size)
+        assertTrue("没被接受就不记统计", stats.calls.isEmpty())
+        controller.stop()
+    }
+
+    @Test
+    fun failedRequestDoesNotCountSuccess() = runTest {
+        val channel = FakeChannel()
+        channel.connectResult = false
+        channel.requestResult = RequestResult.FAILED
+        val stats = FakeStats()
+        val controller = create(channel, stats = stats)
+
+        controller.start()
+        runCurrent()
+        channel.emit(ChannelEvent.Status(DvrProtocol.SW_MAIN, SentryStatus.OFF))
+        runCurrent()
+        advanceTimeBy(15_000)
+        runCurrent()
+        advanceTimeBy(3_000)
+        runCurrent()
+
+        assertEquals(1, channel.requestTimes.size)
+        assertTrue("请求失败不记统计", stats.calls.isEmpty())
+        controller.stop()
+    }
+
+    @Test
+    fun statusOnFromAttachCallbackAndPollDoesNotCount() = runTest {
+        val channel = FakeChannel()
+        channel.status = SentryStatus.ON
+        val stats = FakeStats()
+        val controller = create(channel, stats = stats)
+
+        controller.start()
+        runCurrent() // attach 读到开
+        channel.emit(ChannelEvent.Status(DvrProtocol.SW_MAIN, SentryStatus.ON))
+        runCurrent() // 回调读到开
+        advanceTimeBy(8_000)
+        runCurrent() // 巡检读到开（状态没变，不重复 observe）
+
+        assertTrue("attach / 回调 / 巡检读到的 ON 不是补开成功", stats.calls.isEmpty())
+        assertTrue("没有下发就不该有请求", channel.requestTimes.isEmpty())
         controller.stop()
     }
 

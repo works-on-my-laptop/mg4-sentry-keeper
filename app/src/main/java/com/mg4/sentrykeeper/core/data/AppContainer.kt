@@ -14,6 +14,7 @@ class AppContainer(context: Context) {
     val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     val logger = EventLogger(appContext)
     val settings = SettingsRepository(appContext, logger)
+    val stats = StatsRepository(appContext, logger)
     val runtime = MutableStateFlow(KeeperRuntime())
 
     init {

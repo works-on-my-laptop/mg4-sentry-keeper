@@ -4,7 +4,9 @@
 
 测试车型：**国内 2026 款 MG4 530 智趣版**。
 
-![主界面](docs/images/main-light.png)
+![看守状态页](docs/images/main-light.png)
+
+*界面预览（示例数据）*
 
 ## 为什么需要它
 
@@ -38,9 +40,9 @@ adb install -r -i com.zone.hmi.appstore app-release.apk
 
 - 发现哨兵被关，**15 秒后打第一枪**，间隔逐次拉长到 5 分钟，最多 5 次，成功就停；
 - 每次请求之后都会**确认车机是不是真的接受了**，没确认的不算成功；
-- 一直不成功会**自己暂停**，避免反复刷个不停；卡片显示「已暂停」，点「恢复」继续；
+- 一直不成功会**自己暂停**，避免反复刷个不停；状态页显示「已暂停」，点「恢复自动补开」继续；
 - 暂停**只在本次运行有效**：服务重启或下次开机，只要开关记忆是「开启」就自动恢复；
-- 电量低于阈值时**不补开**（自动与手动都不发）：阈值默认 20%，可在界面「低电量不补开」里调到 15–50%；读不到电量就照常补开。
+- 电量低于阈值时**不补开**：阈值默认 20%，可在设置页的「低电量保护」里调到 15–50%；读不到电量就照常补开。
 
 为什么是这个节奏、四路触发源怎么排、失败保护的阈值多少——见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
@@ -60,9 +62,8 @@ adb install -r -i com.zone.hmi.appstore app-release.apk
 
 ## 开发与原理
 
-- 构建与测试：[`justfile`](justfile)（`just build` / `just test` / `just check`）；发版按 `v*` tag 走 CI
+- 构建与测试见 [mise 配置](mise.toml)。运行 `mise install` 后可用 `mise run build`、`mise run test` 或 `mise run check`。Gradle wrapper 也可单独运行，Windows 下可用 `gradlew.bat`。发版由 `v*` 标签触发
 - 实现原理、行为约定与代码地图：[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)
-- 界面规范与 HTML 预览：[design/](design/)
 
 ## 许可证
 

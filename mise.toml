@@ -1,0 +1,69 @@
+# mg4-sentry-keeper 开发工具链与任务。
+#
+#   mise install     # 安装 mise.toml 锁定的工具
+#   mise tasks       # 列出任务
+#   mise run check   # Gradle 单测 + lint、密钥历史扫描、workflow 扫描、lefthook 校验
+#   mise run hooks   # 安装 lefthook Git hooks
+#
+# Gradle 由 wrapper 固定；JDK（Temurin 21）与开发工具由 mise 管理。
+
+[tools]
+java = "temurin-21"
+lefthook = "2.3.3"
+betterleaks = "2.0.3"
+arbitre = "3.1.0"
+
+[task_config]
+shell = "bash -c"
+
+[tasks.build]
+description = "构建 release APK"
+run = "./gradlew :app:assembleRelease"
+
+[tasks.debug]
+description = "构建 debug APK"
+run = "./gradlew :app:assembleDebug"
+
+[tasks.test]
+description = "运行 JVM 单测"
+run = "./gradlew :app:testDebugUnitTest"
+
+[tasks.lint]
+description = "运行 lintRelease"
+run = "./gradlew :app:lintRelease"
+
+[tasks.test-lint]
+description = "运行单测 + lintRelease"
+run = "./gradlew :app:testDebugUnitTest :app:lintRelease"
+
+[tasks.clean]
+description = "清理构建产物"
+run = "./gradlew clean"
+
+[tasks.apk]
+description = "查看 release APK 路径"
+run = "ls -lh app/build/outputs/apk/release/app-release.apk"
+
+[tasks.secrets]
+description = "扫描密钥泄漏（Git 历史）"
+run = "betterleaks git . --redact --ignore-file .betterleaksignore --allow-external-objects"
+
+[tasks.secrets-staged]
+description = "扫描暂存区的密钥泄漏（pre-commit）"
+run = "set -o pipefail; git diff --cached --no-ext-diff --no-textconv --no-color --src-prefix=a/ --dst-prefix=b/ | betterleaks stdin --git-diff --redact --ignore-file .betterleaksignore"
+
+[tasks.arbitre]
+description = "检查 GitHub Actions 工作流"
+run = "arbitre"
+
+[tasks.lefthook]
+description = "校验 lefthook 配置"
+run = "lefthook validate"
+
+[tasks.check]
+description = "运行全部检查（CI 口径）"
+depends = ["test-lint", "secrets", "arbitre", "lefthook"]
+
+[tasks.hooks]
+description = "安装 lefthook Git hooks"
+run = "lefthook install"

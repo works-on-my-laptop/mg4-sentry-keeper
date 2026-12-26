@@ -22,12 +22,15 @@ captures/
 .DS_Store
 Thumbs.db
 
-# 本地截图（每次改 UI 都会变，不入库）
-design/screenshots/
 
 # 本地日志（现场 adb pull 的落点）
 *.log
 field-logs/
 
-# 本机私有值（自查脚本的补充正则；只在本机，不进公开仓）
-scripts/leak-patterns.local
+# mise 本地覆盖
+/mise.local.toml
+/mise.*.local.toml
+/.mise.local.toml
+/.mise.*.local.toml
+/miserc.local.toml
+/.miserc.local.toml

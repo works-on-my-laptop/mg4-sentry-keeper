@@ -25,6 +25,7 @@ class KeeperController(
     private val scope: CoroutineScope,
     private val isInteractive: () -> Boolean,
     private val now: () -> Long = System::currentTimeMillis,
+    private val stats: RearmStatsSink = RearmStatsSink.Noop,
 ) {
 
     private var started = false
@@ -82,10 +83,11 @@ class KeeperController(
         }
 
         val current = settings.value
+        // 只打闸门设置：`enabled` 不在这里判定（服务被拉起即视为该跑），启动瞬间读到的
+        // 只是初始默认值，写进日志反而误导排查。
         logger.log(
-            "服务启动，autoRearm=${current.autoRearm}" +
-                " rearmOnBoot=${current.rearmOnBoot}" +
-                " rearmOnScreenOff=${current.rearmOnScreenOff}",
+            "服务启动，gateEnabled=${current.gateEnabled}" +
+                " gateThreshold=${current.gateThreshold}",
         )
 
         eventsJob = scope.launch {
@@ -138,20 +140,12 @@ class KeeperController(
         logger.log("服务销毁")
     }
 
-    fun requestManual() {
-        if (!started) return
-        scope.launch { requestOn("手动", 0) }
-    }
-
     fun onScreenOff() {
         if (!started) return
         scope.launch {
             delay(10_000)
             if (!started) return@launch
-            if (runtime.value.status == SentryStatus.OFF &&
-                settings.value.rearmOnScreenOff &&
-                settings.value.autoRearm
-            ) {
+            if (runtime.value.status == SentryStatus.OFF) {
                 startEpisode("屏幕熄灭")
             }
         }
@@ -199,11 +193,10 @@ class KeeperController(
                     }
                     logger.log("当前哨兵主开关状态 = ${SentryStatus.name(status)}")
 
-                    if (settings.value.rearmOnBoot) {
-                        scope.launch {
-                            delay(20_000)
-                            requestOn("开机补开", 0)
-                        }
+                    // 通道就绪就安排一次开机补开：服务在跑即代表用户开着开关，不再有独立开关。
+                    scope.launch {
+                        delay(20_000)
+                        requestOn("开机补开", 0)
                     }
                     return@launch
                 }
@@ -257,13 +250,6 @@ class KeeperController(
         attempts = 0
         val myGeneration = generation
 
-        if (!settings.value.autoRearm) {
-            runtime.update { it.copy(nextAttemptAt = null) }
-            logger.log("自动补开已关闭，仅记录（$why）")
-            logger.record("episode_skip", "why" to why, "reason" to "autoRearm=false")
-            return
-        }
-
         // 唯一判定点之一：准备下发之前。命中即结束本轮，不开轮次也不写 episode_start。
         if (!gateAllows(why)) return
         if (myGeneration != generation) return
@@ -290,15 +276,6 @@ class KeeperController(
                     if (!isActive || myGeneration != generation) {
                         logger.record("attempt_skip", "idx" to index, "reason" to "轮次已更换")
                         return@launch
-                    }
-                    if (!settings.value.autoRearm) {
-                        logger.log("自动补开已关闭，取消第 $index 次")
-                        logger.record(
-                            "attempt_skip",
-                            "idx" to index,
-                            "reason" to "autoRearm=false",
-                        )
-                        break
                     }
                     if (runtime.value.status != SentryStatus.OFF) {
                         val current = SentryStatus.name(runtime.value.status)
@@ -411,7 +388,7 @@ class KeeperController(
 
     private suspend fun requestOn(reason: String, index: Int) {
         if (!started) return
-        // 唯一判定点之二：手动入口与「轮次开始后电量变化」都靠这里。命中即结束本轮并直接返回。
+        // 唯一判定点之二：轮次开始后电量回落靠这里。命中即结束本轮并直接返回。
         if (!gateAllows(reason)) return
         logger.log("→ 请求开启哨兵：$reason")
         logger.record(
@@ -468,6 +445,11 @@ class KeeperController(
             "sts" to SentryStatus.name(status),
             "ok" to accepted,
         )
+        // 统计的唯一口径：回读确认「整车已接受」才算一次成功。
+        // attach / 回调 / 巡检读到的 ON 不算补开成功，所以不放进 observe(ON) 里记。
+        if (accepted) {
+            stats.recordSuccess(now())
+        }
         observe("verify", status)
     }
 
@@ -487,10 +469,7 @@ class KeeperController(
                 if (status != null) {
                     if (status != runtime.value.status) {
                         observe("poll", status)
-                    } else if (status == SentryStatus.OFF &&
-                        settings.value.autoRearm &&
-                        needsNewEpisode()
-                    ) {
+                    } else if (status == SentryStatus.OFF && needsNewEpisode()) {
                         val age = now() - episodeStart
                         if (age > 60_000L || episodeStart < 0L) {
                             logger.log("巡检：仍为关且本轮已收工，续一轮")
@@ -541,7 +520,7 @@ class KeeperController(
         }
         lastSocOk = true
         runtime.update { it.copy(socPercent = percent, socReadAt = at) }
-        // 读数一变就重算闸门状态：界面与手动按钮立刻跟着走，不必等到下一次判定
+        // 读数一变就重算闸门状态：界面立刻跟着读数走，不必等到下一次判定
         evaluateGate(percent, settings.value)
         return percent
     }
@@ -554,7 +533,7 @@ class KeeperController(
         }
         lastSocOk = false
         runtime.update { it.copy(socPercent = null, socReadAt = null) }
-        // 读不到 → 不拦（fail-open）：界面立刻解除「已拦截」
+        // 读不到 → 不拦（fail-open）：界面立刻解除拦截
         evaluateGate(null, settings.value)
         return null
     }
@@ -596,7 +575,7 @@ class KeeperController(
     /**
      * 低电量闸门：准备下发之前的唯一判定点（[startEpisode] 与 [requestOn] 各调用一次）。
      *
-     * 返回 true = 放行；false = 已拦截，并已结束本轮（不下发、不回读、不累计失败、不进暂停）。
+     * 返回 true = 放行；false = 拦着，并已结束本轮（不下发、不回读、不累计失败、不进暂停）。
      * 状态本身由 [evaluateGate] 维持（电量刷新与设置变化都会先重算），所以只有这里写事件：
      * 一段连续拦截只记一条 `gate_skip`，之后每次判定只 `log()`。
      */
@@ -642,12 +621,8 @@ class KeeperController(
         var previous = settings.value
         settings.drop(1).collect { current ->
             val changed = buildList {
-                if (previous.autoRearm != current.autoRearm) add("autoRearm")
-                if (previous.rearmOnBoot != current.rearmOnBoot) add("rearmOnBoot")
-                if (previous.rearmOnScreenOff != current.rearmOnScreenOff) add("rearmOnScreenOff")
                 if (previous.gateEnabled != current.gateEnabled) add("gateEnabled")
                 if (previous.gateThreshold != current.gateThreshold) add("gateThreshold")
-                if (previous.themeMode != current.themeMode) add("themeMode")
             }
             changed.forEach { key ->
                 logger.log("参数变更 $key -> 重新加载")

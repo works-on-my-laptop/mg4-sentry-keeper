@@ -1,7 +1,37 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">哨兵看守</string>
+    <!-- 看守状态页主面板 -->
+    <string name="sentry_mode_label">哨兵模式</string>
+    <string name="sentry_on_subtitle">车机哨兵模式正在工作。</string>
+    <string name="sentry_off_subtitle">车机哨兵模式当前未开启。</string>
+    <string name="sentry_unknown_subtitle">暂时无法确认车机哨兵模式的状态。</string>
+    <string name="auto_rearm_label">自动补开</string>
+    <string name="resume_rearm">恢复自动补开</string>
+    <string name="battery_label">动力电池</string>
+    <string name="last_rearm_label">上次补开</string>
+    <string name="today_rearm_label">今日补开</string>
+    <!-- 最近活动页 -->
+    <string name="activity_raw_events">原始事件</string>
+    <string name="activity_latest_first">最新记录在前</string>
+    <string name="activity_empty">暂无事件</string>
+    <!-- 设置页 -->
+    <string name="settings_gate_title">低电量保护</string>
+    <string name="settings_gate_detail">动力电池电量低于阈值时，暂停自动补开。</string>
+    <string name="settings_threshold_label">保护阈值</string>
+    <!-- 使用说明页 -->
+    <string name="help_auto_rearm_title">自动补开</string>
+    <string name="help_auto_rearm_body">哨兵模式关闭后，App 会向车机申请重新开启。关闭看守只会停止自动补开。需要手动开启哨兵时，请用车机通知栏。</string>
+    <string name="help_battery_title">低电量保护</string>
+    <string name="help_battery_body">电量低于设置的阈值时，暂停自动补开。电量回升到阈值再加 3 个百分点后自动继续。</string>
+    <string name="help_failure_title">失败保护</string>
+    <string name="help_failure_body">反复补开后很快关闭，或短时间内多次补开成功，都会触发暂停。可在看守状态页恢复自动补开。</string>
+    <!-- 关于页 -->
+    <string name="about_tagline">为 MG4 车机提供哨兵模式自动补开。</string>
+    <string name="about_version_label">版本</string>
+    <string name="about_build_time_label">构建时间</string>
+    <string name="about_commit_label">提交</string>
+    <string name="about_license_label">开源许可</string>
     <!-- 发布信息 -->
     <string name="about_license">MIT</string>
-    <string name="about_repo">https://github.com/works-on-my-laptop/mg4-sentry-keeper</string>
 </resources>

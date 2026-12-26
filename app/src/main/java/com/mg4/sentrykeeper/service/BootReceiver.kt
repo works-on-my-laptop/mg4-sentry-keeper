@@ -18,14 +18,14 @@ class BootReceiver : BroadcastReceiver() {
             action == Intent.ACTION_LOCKED_BOOT_COMPLETED ||
             action == Intent.ACTION_MY_PACKAGE_REPLACED
         ) {
-            // 按用户上次显式开关状态决定要不要自启：true 才启动；false / null(未知) 都不启动。
+            // 按用户上次显式开关状态决定要不要自启：true 才启动；false / null(从未设置) 都不启动。
             val pending = goAsync()
             app.container.applicationScope.launch {
                 try {
-                    val enabled = app.container.settings.settings.first().keeperEnabled
+                    val enabled = app.container.settings.settings.first().enabled
                     if (enabled == true) {
                         KeeperService.start(context)
-                        app.container.logger.record("boot_start", "why" to "keeperEnabled=true")
+                        app.container.logger.record("boot_start", "why" to "enabled=true")
                     } else {
                         app.container.logger.record(
                             "boot_skip",

@@ -21,6 +21,7 @@ import com.mg4.sentrykeeper.core.model.KeeperRuntime
 import com.mg4.sentrykeeper.core.model.KeeperSettings
 import com.mg4.sentrykeeper.core.model.SentryStatus
 import com.mg4.sentrykeeper.core.rearm.KeeperController
+import com.mg4.sentrykeeper.core.rearm.RearmStatsSink
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -66,6 +67,12 @@ class KeeperService : LifecycleService() {
             isInteractive = {
                 (getSystemService(POWER_SERVICE) as PowerManager).isInteractive
             },
+            // 回读确认成功 → 应用级协程异步落盘；DataStore 写不阻塞补开请求链。
+            stats = RearmStatsSink { atMillis ->
+                container.applicationScope.launch {
+                    container.stats.recordSuccess(atMillis)
+                }
+            },
         )
         controller.start()
         registerScreenReceiver()
@@ -73,9 +80,6 @@ class KeeperService : LifecycleService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         super.onStartCommand(intent, flags, startId)
-        if (intent?.action == ACTION_REARM_NOW) {
-            controller.requestManual()
-        }
         if (intent?.action == ACTION_RESUME_REARM) {
             controller.resumeRearm()
         }
@@ -169,7 +173,6 @@ class KeeperService : LifecycleService() {
     }
 
     companion object {
-        const val ACTION_REARM_NOW = "rearm_now"
         const val ACTION_RESUME_REARM = "resume_rearm"
 
         private const val CHANNEL_ID = "sentry_keeper"

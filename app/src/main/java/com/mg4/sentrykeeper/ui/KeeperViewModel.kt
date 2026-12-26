@@ -7,12 +7,13 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.mg4.sentrykeeper.SentryKeeperApp
 import com.mg4.sentrykeeper.core.data.LogEntry
-import com.mg4.sentrykeeper.core.dvr.DvrBinder
 import com.mg4.sentrykeeper.core.model.KeeperSettings
+import com.mg4.sentrykeeper.core.model.RearmStats
 import com.mg4.sentrykeeper.core.model.SentryStatus
-import com.mg4.sentrykeeper.core.model.ThemeMode
 import com.mg4.sentrykeeper.service.KeeperService
+import java.time.Clock
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -21,10 +22,12 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 data class KeeperUiState(
+    /** 唯一的「自动补开」开关：`settings.enabled == true`，null（从未设置）当 false。 */
+    val enabled: Boolean = false,
     val running: Boolean = false,
     val linked: Boolean = false,
     val status: Int = SentryStatus.UNKNOWN,
-    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val page: AppPage = AppPage.WATCHING,
     val entries: List<LogEntry> = emptyList(),
     val nextAttemptAt: Long? = null,
     val attemptIndex: Int = 0,
@@ -38,38 +41,54 @@ data class KeeperUiState(
     val gateThreshold: Int = KeeperSettings.GATE_THRESHOLD_DEFAULT,
     /** 闸门当前是否拦着补开（运行态，界面只读）。 */
     val gateBlocked: Boolean = false,
-) {
-    /** 界面上的「已拦截」：闸门开着、真的被拦、而且有电量读数（读不到时 fail-open）。 */
-    val gateBlocking: Boolean
-        get() = gateEnabled && gateBlocked && socPercent != null
+    /** 最近一次回读确认成功的时刻（毫秒）；null = 还没有成功记录。原始值，卡片文案在下方。 */
+    val lastSuccessAt: Long? = null,
+    /** 车机本地日期内的成功次数；跨天自动归零。原始值，卡片文案在下方。 */
+    val successCountToday: Int = 0,
+    /** 「上次补开」数值：今天 `HH:mm`，跨天 `MM-DD HH:mm`，无记录 `—`。 */
+    val lastRearmLabel: String = RearmStats.NO_LAST_SUCCESS,
+    /** 「上次补开」副文：有记录 `整车已接受`，无记录 `暂无记录`。 */
+    val lastRearmSubtitle: String = RearmStats.NO_LAST_SUBTITLE,
+    /** 「今日补开」数值：`N 次`（0 也写 `0 次`）。 */
+    val todayCountLabel: String = RearmStats.TODAY_EMPTY_LABEL,
+    /** 「今日补开」副文：0 → `今日暂无成功`，有成功 → `全部成功`。 */
+    val todayCountSubtitle: String = RearmStats.TODAY_EMPTY_SUBTITLE,
+)
 
-    val sentryKnown: Boolean
-        get() = running && status != SentryStatus.UNKNOWN
-
-    val sentryOn: Boolean
-        get() = sentryKnown && status == SentryStatus.ON
-
-    val sentryOff: Boolean
-        get() = sentryKnown && status == SentryStatus.OFF
-}
-
-class KeeperViewModel(application: Application) : AndroidViewModel(application) {
+/**
+ * [clock] 只用来把毫秒时间戳格式化成「今天 / 跨天」的本地文案；默认车机时区。
+ *
+ * `@JvmOverloads` 保留 `KeeperViewModel(Application)` 这个构造器：`viewModel()` 的默认工厂
+ * 反射找的正是它，多一个带默认值的参数会让默认工厂找不到构造器。
+ */
+class KeeperViewModel @JvmOverloads constructor(
+    application: Application,
+    private val clock: Clock = Clock.systemDefaultZone(),
+) : AndroidViewModel(application) {
 
     private val container = (application as SentryKeeperApp).container
 
     private val _events = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val events = _events.asSharedFlow()
 
+    /** 当前顶层页面；纯 Kotlin 状态流，不依赖导航库。 */
+    private val _page = MutableStateFlow(AppPage.WATCHING)
+
     val state: StateFlow<KeeperUiState> = combine(
         container.settings.settings,
         container.logger.entries,
         container.runtime,
-    ) { settings, entries, runtime ->
+        _page,
+        container.stats.stats,
+    ) { settings, entries, runtime, page, stats ->
+        val nowMillis = clock.millis()
+        val zone = clock.zone
         KeeperUiState(
+            enabled = settings.enabled == true,
             running = runtime.running,
             linked = runtime.linked,
             status = runtime.status,
-            themeMode = settings.themeMode,
+            page = page,
             entries = entries,
             nextAttemptAt = runtime.nextAttemptAt,
             attemptIndex = runtime.attemptIndex,
@@ -79,6 +98,12 @@ class KeeperViewModel(application: Application) : AndroidViewModel(application) 
             gateEnabled = settings.gateEnabled,
             gateThreshold = settings.gateThreshold,
             gateBlocked = runtime.gateBlocked,
+            lastSuccessAt = stats.lastSuccessAt,
+            successCountToday = stats.successCountToday(nowMillis, zone),
+            lastRearmLabel = stats.lastSuccessLabel(nowMillis, zone),
+            lastRearmSubtitle = stats.lastSuccessSubtitle(),
+            todayCountLabel = stats.todayCountLabel(nowMillis, zone),
+            todayCountSubtitle = stats.todayCountSubtitle(nowMillis, zone),
         )
     }.stateIn(
         scope = viewModelScope,
@@ -86,11 +111,8 @@ class KeeperViewModel(application: Application) : AndroidViewModel(application) 
         initialValue = KeeperUiState(),
     )
 
-    fun setThemeMode(mode: ThemeMode) {
-        if (state.value.themeMode == mode) return
-        viewModelScope.launch {
-            container.settings.setThemeMode(mode)
-        }
+    fun onNavigate(page: AppPage) {
+        _page.value = page
     }
 
     /** 低电量闸门开关：写设置仓，控制器监听后立即生效。 */
@@ -110,57 +132,40 @@ class KeeperViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /**
-     * 「手动开启一次」。这里是**界面守卫**（被拦时连 Intent 都不发、也不弹「已下发一次」）：
-     * 真正的拦截判定在 `KeeperController.gateAllows`，界面状态可能比它晚一拍，所以两处都要拦。
+     * 唯一的开关：打开 = 写 `enabled=true` 再启动看守服务；关闭 = 写 `enabled=false` 再停服务。
+     *
+     * **先落盘、再动作**：`enabled` 是「用户上次的选择」，写失败就什么都不做；反过来先停服务
+     * 再写盘，一旦进程在中间被杀，会留下「开关是关、记忆还是开」——下次开机会自启，与
+     * 「关闭即停、不自启」相反。服务启停失败只提示，不改记忆（用户的选择已经记下了）。
+     *
+     * 只记用户显式操作——开机自启、进程被拉起都不写，所以读不到（null）就是从未设置过。
      */
-    fun openOnce() {
-        if (state.value.gateBlocking) {
-            // 闸门开着、有读数且被拦：什么都没发，别谎报已下发
-            _events.tryEmit("低电量已拦截，未下发")
-            return
-        }
+    fun onToggleEnabled() {
         val app = getApplication<Application>()
-        try {
-            if (container.runtime.value.running) {
-                ContextCompat.startForegroundService(
-                    app,
-                    Intent(app, KeeperService::class.java)
-                        .setAction(KeeperService.ACTION_REARM_NOW),
-                )
-                _events.tryEmit("已下发一次")
-            } else {
-                // 边界：服务没跑就没有电量读数、也没有控制器，这条「手动开启一次」走建议卡片通道，
-                // 按 fail-open 放行——低电量闸门只管服务运行期间的补发入口（见 docs/ARCHITECTURE.md §17 第 9 条）。
-                app.startService(DvrBinder.suggestOnIntent())
-                _events.tryEmit("已通过建议卡片通道下发一次")
+        val enable = !state.value.enabled
+        viewModelScope.launch {
+            try {
+                container.settings.setEnabled(enable)
+            } catch (t: Throwable) {
+                _events.tryEmit("操作失败: $t")
+                return@launch
             }
-        } catch (t: Throwable) {
-            _events.tryEmit("下发失败: $t")
+            try {
+                if (enable) {
+                    KeeperService.start(app)
+                    _events.tryEmit("守卫已启动")
+                } else {
+                    KeeperService.stop(app)
+                    _events.tryEmit("守卫已停止")
+                }
+            } catch (t: Throwable) {
+                _events.tryEmit("操作失败: $t")
+            }
         }
     }
 
-    fun toggleKeeper() {
-        val app = getApplication<Application>()
-        val wasRunning = container.runtime.value.running
-        try {
-            if (wasRunning) {
-                KeeperService.stop(app)
-                _events.tryEmit("守卫已停止")
-            } else {
-                KeeperService.start(app)
-                _events.tryEmit("守卫已启动")
-            }
-            // 只记用户显式操作；开机自启、进程重启都不写，保持三态语义（读不到 = 未知 = 不开机自启）。
-            viewModelScope.launch {
-                container.settings.setKeeperEnabled(!wasRunning)
-            }
-        } catch (t: Throwable) {
-            _events.tryEmit("操作失败: $t")
-        }
-    }
-
-    /** 失败保护暂停后，用户手动恢复：清空计数、重新开一轮。 */
-    fun resumeRearm() {
+    /** 失败保护暂停后，用户点「恢复自动补开」：清空计数、重新开一轮。 */
+    fun onResumeRearm() {
         val app = getApplication<Application>()
         if (!container.runtime.value.running) return
         try {

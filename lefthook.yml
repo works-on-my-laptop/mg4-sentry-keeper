@@ -1,0 +1,11 @@
+pre-commit:
+  parallel: true
+  commands:
+    secrets-staged:
+      run: mise run secrets-staged
+    arbitre:
+      glob: ".github/workflows/*.{yml,yaml}"
+      run: mise run arbitre
+    lefthook:
+      glob: "lefthook.yml"
+      run: mise run lefthook

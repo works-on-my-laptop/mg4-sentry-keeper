@@ -7,10 +7,8 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
-import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.mg4.sentrykeeper.core.model.KeeperSettings
-import com.mg4.sentrykeeper.core.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
@@ -26,11 +24,7 @@ class SettingsRepository(
 ) {
 
     private object Keys {
-        val autoRearm = booleanPreferencesKey("auto_rearm")
-        val rearmOnBoot = booleanPreferencesKey("rearm_on_boot")
-        val rearmOnScreenOff = booleanPreferencesKey("rearm_on_screen_off")
-        val themeMode = stringPreferencesKey("theme_mode")
-        val keeperEnabled = booleanPreferencesKey("keeper_enabled")
+        val enabled = booleanPreferencesKey("enabled")
         val gateEnabled = booleanPreferencesKey("gate_enabled")
         val gateThreshold = intPreferencesKey("gate_threshold")
     }
@@ -42,24 +36,8 @@ class SettingsRepository(
         }
         .map(::toSettings)
 
-    suspend fun setKeeperEnabled(value: Boolean) {
-        context.settingsDataStore.edit { it[Keys.keeperEnabled] = value }
-    }
-
-    suspend fun setThemeMode(mode: ThemeMode) {
-        context.settingsDataStore.edit { it[Keys.themeMode] = mode.name }
-    }
-
-    suspend fun setAutoRearm(value: Boolean) {
-        context.settingsDataStore.edit { it[Keys.autoRearm] = value }
-    }
-
-    suspend fun setRearmOnBoot(value: Boolean) {
-        context.settingsDataStore.edit { it[Keys.rearmOnBoot] = value }
-    }
-
-    suspend fun setRearmOnScreenOff(value: Boolean) {
-        context.settingsDataStore.edit { it[Keys.rearmOnScreenOff] = value }
+    suspend fun setEnabled(value: Boolean) {
+        context.settingsDataStore.edit { it[Keys.enabled] = value }
     }
 
     suspend fun setGateEnabled(value: Boolean) {
@@ -78,11 +56,7 @@ class SettingsRepository(
         val threshold =
             preferences[Keys.gateThreshold] ?: KeeperSettings.GATE_THRESHOLD_DEFAULT
         return KeeperSettings(
-            autoRearm = preferences[Keys.autoRearm] ?: true,
-            rearmOnBoot = preferences[Keys.rearmOnBoot] ?: true,
-            rearmOnScreenOff = preferences[Keys.rearmOnScreenOff] ?: true,
-            themeMode = ThemeMode.fromKey(preferences[Keys.themeMode]),
-            keeperEnabled = preferences[Keys.keeperEnabled],
+            enabled = preferences[Keys.enabled],
             gateEnabled = preferences[Keys.gateEnabled] ?: true,
             gateThreshold = clampThreshold(threshold),
         )

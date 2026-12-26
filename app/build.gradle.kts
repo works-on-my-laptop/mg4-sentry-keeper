@@ -30,7 +30,7 @@ android {
         versionCode = appVersionCode
         versionName = appVersionName
 
-        // 「关于」弹窗展示用：构建时间 + git 短哈希（配置期注入）
+        // 「关于」页展示用：构建时间 + git 短哈希（配置期注入）
         buildConfigField("String", "BUILD_TIME", "\"$buildTime\"")
         buildConfigField("String", "GIT_COMMIT", "\"$gitCommit\"")
     }
